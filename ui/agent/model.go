@@ -106,6 +106,10 @@ type ViewModel struct {
 	// so the host can start a fresh persistence session.
 	onClear func()
 
+	// onQuit is notified when the user ends the program on purpose, so the
+	// host can drop what the terminal would otherwise restore.
+	onQuit func()
+
 	// Task panel and pending ask_user question. A finished list folds away on
 	// the next user turn; new pending work expands it again.
 	todos          []TodoItem
@@ -268,6 +272,18 @@ func (m *ViewModel) markDirty() {
 // SetOnClear registers a callback invoked whenever the transcript is cleared.
 func (m *ViewModel) SetOnClear(fn func()) {
 	m.onClear = fn
+}
+
+// SetOnQuit registers a callback invoked when the user ends the program.
+func (m *ViewModel) SetOnQuit(fn func()) {
+	m.onQuit = fn
+}
+
+// notifyQuit tells the host that the user ended the program on purpose.
+func (m *ViewModel) notifyQuit() {
+	if m.onQuit != nil {
+		m.onQuit()
+	}
 }
 
 // SetOnInterrupt registers the callback invoked when the user stops a running
@@ -808,6 +824,7 @@ func (m *ViewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Type == tea.KeyCtrlC {
 			if m.confirmQuit {
 				m.closeProvider()
+				m.notifyQuit()
 				return m, tea.Quit
 			}
 			m.confirmQuit = true
@@ -938,6 +955,7 @@ func (m *ViewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyCtrlD:
 			// Quit like a shell exit when the input is empty
 			if m.input == "" {
+				m.notifyQuit()
 				return m, tea.Quit
 			}
 

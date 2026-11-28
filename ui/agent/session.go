@@ -19,45 +19,56 @@ func (app *AgentApp) startNewSession() {
 	app.approvals.reset()
 	app.sessionMu.Lock()
 	app.sess = session.New(session.KindAgent, app.agentName, app.currentModelName(), app.skill)
+	sess := app.sess
 	app.sessionMu.Unlock()
+	// The conversation the terminal could bring back is gone, so the record
+	// that points at it goes away with it.
+	app.syncResumeReport(sess)
 }
 
 // recordTurn appends a user or assistant turn to the current session.
 func (app *AgentApp) recordTurn(role, text string) {
-	app.sessionMu.Lock()
-	defer app.sessionMu.Unlock()
-	app.sess = ensureSession(app.sess, session.KindAgent, app.agentName, app.currentModelName(), app.skill)
-	var err error
-	if role == session.RoleUser {
-		err = app.sess.AddUser(text)
-	} else {
-		err = app.sess.AddAssistant(text)
-	}
-	logSaveError("UI-AGENT", app.sess, err)
+	app.persist(func(s *session.Session) error {
+		if role == session.RoleUser {
+			return s.AddUser(text)
+		}
+		return s.AddAssistant(text)
+	})
 }
 
 // recordReasoning appends a model thinking block.
 func (app *AgentApp) recordReasoning(text string) {
-	app.sessionMu.Lock()
-	defer app.sessionMu.Unlock()
-	app.sess = ensureSession(app.sess, session.KindAgent, app.agentName, app.currentModelName(), app.skill)
-	logSaveError("UI-AGENT", app.sess, app.sess.AddReasoning(text))
+	app.persist(func(s *session.Session) error {
+		return s.AddReasoning(text)
+	})
 }
 
 // recordToolStart appends a tool call start.
 func (app *AgentApp) recordToolStart(name, arguments string) {
-	app.sessionMu.Lock()
-	defer app.sessionMu.Unlock()
-	app.sess = ensureSession(app.sess, session.KindAgent, app.agentName, app.currentModelName(), app.skill)
-	logSaveError("UI-AGENT", app.sess, app.sess.AddToolStart(name, arguments))
+	app.persist(func(s *session.Session) error {
+		return s.AddToolStart(name, arguments)
+	})
 }
 
 // recordToolEnd appends a tool call completion.
 func (app *AgentApp) recordToolEnd(name, result string, failed bool) {
+	app.persist(func(s *session.Session) error {
+		return s.AddToolEnd(name, result, failed)
+	})
+}
+
+// persist appends one event to the current session and keeps the terminal's
+// resume record in step with it: a session that is saved on disk is
+// reported, so the terminal can bring it back.
+func (app *AgentApp) persist(record func(*session.Session) error) {
 	app.sessionMu.Lock()
-	defer app.sessionMu.Unlock()
 	app.sess = ensureSession(app.sess, session.KindAgent, app.agentName, app.currentModelName(), app.skill)
-	logSaveError("UI-AGENT", app.sess, app.sess.AddToolEnd(name, result, failed))
+	err := record(app.sess)
+	sess := app.sess
+	app.sessionMu.Unlock()
+
+	logSaveError("UI-AGENT", sess, err)
+	app.syncResumeReport(sess)
 }
 
 // historySnapshot returns the persisted turns for replay into the model.
@@ -222,6 +233,12 @@ func recentSessionIDs(kind string, limit int) []string {
 		ids = append(ids, s.ID)
 	}
 	return ids
+}
+
+// SessionListText renders the recent sessions of one kind, for the command
+// line.
+func SessionListText(kind string, limit int) string {
+	return sessionListText(kind, limit)
 }
 
 // sessionListText renders the recent sessions of one kind for /resume.

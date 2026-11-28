@@ -43,10 +43,10 @@ The same directory can be given with --cwd/-C.`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// Enter the requested working directory first: tools resolve relative
 		// paths against it, and skills are loaded after this point. Every
-		// command accepts `[directory]` except run, which keeps its own
-		// argument surface (--prompt/--agent).
+		// command accepts `[directory]` except the ones that keep their own
+		// argument surface (run: --prompt/--agent, resume: a session id).
 		dir := workDir
-		if cmd.Name() != "run" {
+		if !cmdUsesOwnArgs(cmd.Name()) {
 			d, err := workDirFromArgs(args, workDir)
 			if err != nil {
 				return err
@@ -111,6 +111,16 @@ func Execute() {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+}
+
+// cmdUsesOwnArgs reports whether a command takes its own positional
+// arguments instead of the optional working directory.
+func cmdUsesOwnArgs(name string) bool {
+	switch name {
+	case "run", "resume":
+		return true
+	}
+	return false
 }
 
 // workDirFromArgs merges the --cwd flag with the optional positional

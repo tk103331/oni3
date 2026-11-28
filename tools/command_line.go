@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/tk103331/oni3/config"
+	"github.com/tk103331/oni3/internal/osc7577"
 	"github.com/tk103331/oni3/tools/approval"
 )
 
@@ -105,6 +107,10 @@ func (t *commandLineTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	if t.workDir != "" {
 		cmd.Dir = t.workDir
 	}
+	// The terminal's resume token must not reach a child process: a program
+	// that can write to the terminal could register a resume command of its
+	// own and have the terminal run it later.
+	cmd.Env = osc7577.ScrubEnv(os.Environ())
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

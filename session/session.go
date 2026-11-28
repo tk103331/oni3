@@ -287,6 +287,15 @@ func (s *Session) Events() []Event {
 	return out
 }
 
+// Persisted reports whether the session is saved on disk. A new session only
+// becomes a file with its first event, so a session that is not persisted
+// cannot be resumed yet.
+func (s *Session) Persisted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started
+}
+
 // TurnCount returns the number of user + assistant turns.
 func (s *Session) TurnCount() int {
 	s.mu.Lock()

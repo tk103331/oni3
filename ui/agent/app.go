@@ -45,6 +45,12 @@ type AgentApp struct {
 
 	sessionMu sync.Mutex
 	sess      *session.Session // persisted current conversation
+
+	// resumeMu guards the resume record the terminal holds.
+	resumeMu sync.Mutex
+	// resumeReported is the session id of the record the terminal currently
+	// holds ("" when it holds none).
+	resumeReported string
 }
 
 // NewAgentApp creates a new Agent application
@@ -97,6 +103,7 @@ func NewAgentApp(agentName string) (*AgentApp, error) {
 	reportStatus("idle", "", "")
 	agentModel.SetMouseControl(app.setMouse)
 	agentModel.SetOnClear(app.startNewSession)
+	agentModel.SetOnQuit(app.clearResumeRecord)
 	agentModel.SetOnInterrupt(app.Interrupt)
 	app.registerCommands()
 	if app.currentModelName() == "" {
@@ -560,6 +567,8 @@ func truncateForLog(text string) string {
 
 // Stop stops the Agent application
 func (app *AgentApp) Stop() {
+	// The program ends on purpose, so the terminal must not restore it.
+	app.clearResumeRecord()
 	if app.program != nil {
 		app.program.Quit()
 	}

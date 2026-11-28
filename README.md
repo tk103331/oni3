@@ -138,6 +138,8 @@ While a reply is streaming, press `Esc` twice to stop it: the first press only a
 
 While a turn runs, the TUI reports `idle`/`working`/`blocked`/`done`/`error` to the terminal via OSC 7501 (Program Status Protocol). Terminals that support it can show the state in a tab or status bar; others ignore the sequence.
 
+The TUI also speaks OSC 7577 (Program Resume Protocol). When the terminal provides the `OSC7577_TOKEN` environment variable, the session reports the command that brings it back (`oni3 resume <session-id>`), so a terminal that restarts (Rex, herdr, ...) can restore the conversation with its agent, model and skill. The record is dropped when the user ends Oni3 on purpose (`Ctrl+C` twice, `Ctrl+D`) or clears the conversation, and it is kept when the terminal goes away (SIGHUP, a terminal restart), which is exactly when it is needed. The token is removed from the environment of the tools Oni3 starts, so a shell command cannot register a resume command of its own. Terminals that do not know the protocol are unaffected.
+
 The TUI captures the mouse by default, so clicking a thinking, tool-call or error **header** line expands/folds it right away (the same as `Tab` + `Ctrl+O`); errors start folded to their first line. A click on any other row — message text, an expanded block's body, empty space — automatically releases the capture so the terminal's native text selection and copy work; sending the next message restores the capture. `Ctrl+Y` toggles the capture manually at any time. Scrolling never needs the capture: the TUI enables the terminal's alternate-scroll mode (DECSET 1007), so on supported terminals (iTerm2, Kitty, WezTerm, xterm, ...) the wheel scrolls the transcript without any key press; otherwise use ↑↓/PgUp/PgDn.
 
 Conversations are saved automatically under `~/.oni3/sessions/` as append-only JSONL (one `<id>.jsonl` file per session). Every turn is its own line: user/assistant text, model reasoning and tool calls (arguments, results, timing), so the transcript can be restored exactly and an interrupted turn never rewrites earlier history. Every new run starts a fresh session; `/clear` (or Ctrl+L) also starts a new one, and `/resume <id>` replays a saved conversation into the model context. `/resume` without arguments lists recent sessions; a number picks from that list.
@@ -223,6 +225,13 @@ oni3          # bare invocation is equivalent to `oni3 agent`
 
 # Start a specific configured agent
 oni3 agent --agent search_agent
+
+# Restore a saved conversation in the interface (a terminal runs this
+# command when it restores Oni3 after a restart)
+oni3 resume 20260101-120000-a1b2c3
+
+# List the most recent sessions
+oni3 resume
 ```
 
 Parameter description:

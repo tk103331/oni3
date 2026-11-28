@@ -14,6 +14,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/tk103331/oni3/config"
+	"github.com/tk103331/oni3/internal/osc7577"
 	"github.com/tk103331/oni3/tools/approval"
 )
 
@@ -142,8 +143,10 @@ func (e *ExecTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 		cmd.Dir = workDir
 	}
 
-	// Set environment variables
-	cmd.Env = os.Environ()
+	// Set environment variables. The terminal's resume token is removed: a
+	// child process that can write to the terminal must not be able to
+	// register a resume command of its own.
+	cmd.Env = osc7577.ScrubEnv(os.Environ())
 	if e.execConfig.Env != nil {
 		for key, value := range e.execConfig.Env {
 			envValue, err := e.renderTemplate(value, args)

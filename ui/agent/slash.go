@@ -684,6 +684,23 @@ func (app *AgentApp) resumeSession(arg string) CommandResult {
 	if err != nil {
 		return CommandResult{Message: err.Error(), Error: true}
 	}
+	if err := app.RestoreSession(s); err != nil {
+		return CommandResult{Message: err.Error(), Error: true}
+	}
+	return CommandResult{Message: fmt.Sprintf("已恢复会话 %s（agent: %s，%d 条消息）", s.ID, app.agentName, s.TurnCount())}
+}
+
+// RestoreSession switches the app to a saved conversation: the agent, the
+// model and the skill it was recorded with, its transcript and its task
+// list.
+//
+// It is also the entry point for `oni3 resume <id>`, which restores a
+// session in a fresh terminal.
+func (app *AgentApp) RestoreSession(s *session.Session) error {
+	cfg := config.GetConfig()
+	if cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
 	// Resumed conversations start with a clean approval state.
 	app.approvals.reset()
 
@@ -695,7 +712,7 @@ func (app *AgentApp) resumeSession(arg string) CommandResult {
 	}
 	ac, ok := cfg.Agents[app.agentName]
 	if !ok {
-		return CommandResult{Message: fmt.Sprintf("agent 不存在: %s", app.agentName), Error: true}
+		return fmt.Errorf("agent 不存在: %s", app.agentName)
 	}
 	if ac.Model == "" {
 		ac.Model = cfg.DefaultModelName()
@@ -714,8 +731,12 @@ func (app *AgentApp) resumeSession(arg string) CommandResult {
 			app.skill = s.Skill
 		}
 	}
-	if err := app.rebuildAgent(); err != nil {
-		return CommandResult{Message: fmt.Sprintf("恢复会话失败: %v", err), Error: true}
+	// A session can be restored before a model is configured: the interface
+	// then offers the provider picker, as it does on a first run.
+	if app.currentModelName() != "" {
+		if err := app.rebuildAgent(); err != nil {
+			return fmt.Errorf("恢复会话失败: %v", err)
+		}
 	}
 
 	app.sessionMu.Lock()
@@ -727,8 +748,10 @@ func (app *AgentApp) resumeSession(arg string) CommandResult {
 	app.model.SetTodos(viewTodos(s.Todos()))
 	app.refreshSubtitle()
 	app.registerCommands()
+	// The terminal must bring back this conversation, not the previous one.
+	app.syncResumeReport(s)
 
-	return CommandResult{Message: fmt.Sprintf("已恢复会话 %s（agent: %s，%d 条消息）", s.ID, app.agentName, s.TurnCount())}
+	return nil
 }
 
 // registerCommands wires the command palette into the view model.
