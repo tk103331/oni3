@@ -18,8 +18,12 @@ type sessionStore struct {
 }
 
 // newSessionStore creates the persisted conversation for a fresh ACP session.
-func newSessionStore(agentName, model string) *sessionStore {
-	return &sessionStore{sess: session.New(session.KindAgent, agentName, model, "")}
+func newSessionStore(agentName, model string, cwd ...string) *sessionStore {
+	sess := session.New(session.KindAgent, agentName, model, "")
+	if len(cwd) > 0 {
+		_ = sess.SetCwd(cwd[0])
+	}
+	return &sessionStore{sess: sess}
 }
 
 // loadSessionStore reopens a stored conversation; nil when it cannot be found.
@@ -52,6 +56,23 @@ func (s *sessionStore) agent() string {
 		return ""
 	}
 	return s.sess.Agent
+}
+
+func (s *sessionStore) cwd() string {
+	if s == nil || s.sess == nil {
+		return ""
+	}
+	return s.sess.Cwd
+}
+
+func (s *sessionStore) setCwd(cwd string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	if s.sess.Cwd == cwd {
+		return
+	}
+	_ = s.sess.SetCwd(cwd)
 }
 
 func (s *sessionStore) setAgent(agent, model string) {
@@ -145,6 +166,13 @@ func (s *sessionStore) history() []*schema.Message {
 	return out
 }
 
+func (s *sessionStore) events() []session.Event {
+	if s == nil || s.sess == nil {
+		return nil
+	}
+	return s.sess.Events()
+}
+
 // listStoredSessions returns the persisted agent conversations, newest first,
 // as ACP session info. The ACP id is the persisted session id so
 // session/load and the TUI /resume refer to the same conversation.
@@ -157,7 +185,7 @@ func listStoredSessions(limit int) []acpStoredSession {
 	for _, sess := range sessions {
 		out = append(out, acpStoredSession{
 			ID:    sess.ID,
-			Cwd:   "",
+			Cwd:   sess.Cwd,
 			Title: fmt.Sprintf("%s · %s", sess.Agent, firstLine(sess.LastUserMessage())),
 			Time:  sess.Updated,
 		})

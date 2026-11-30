@@ -18,6 +18,7 @@ import (
 	"github.com/tk103331/oni3/agent"
 	"github.com/tk103331/oni3/config"
 	"github.com/tk103331/oni3/logger"
+	sessiondata "github.com/tk103331/oni3/session"
 	"github.com/tk103331/oni3/tools"
 	"github.com/tk103331/oni3/version"
 )
@@ -129,7 +130,7 @@ func (s *Service) NewSession(ctx context.Context, params acp.NewSessionRequest) 
 		cwd:       params.Cwd,
 		agentName: s.agentName,
 		agent:     einoAgent,
-		store:     newSessionStore(s.agentName, s.currentModelName()),
+		store:     newSessionStore(s.agentName, s.currentModelName(), params.Cwd),
 	}
 	if len(params.McpServers) > 0 {
 		// MCP servers come from config.yml; client-provided ones are ignored.
@@ -309,6 +310,9 @@ func (s *Service) ListSessions(ctx context.Context, params acp.ListSessionsReque
 	stored := listStoredSessions(50)
 	infos := make([]acp.SessionInfo, 0, len(stored))
 	for _, st := range stored {
+		if params.Cwd != nil && st.Cwd != *params.Cwd {
+			continue
+		}
 		updated := st.Time.UTC().Format("2006-01-02T15:04:05Z07:00")
 		infos = append(infos, acp.SessionInfo{
 			SessionId: acp.SessionId(st.ID),
@@ -329,6 +333,12 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 			"error": fmt.Sprintf("session not found: %s", string(params.SessionId)),
 		})
 	}
+	if cwd := store.cwd(); cwd != "" && cwd != params.Cwd {
+		return acp.LoadSessionResponse{}, acp.NewInvalidParams(map[string]any{
+			"error": fmt.Sprintf("session working directory mismatch: %s", string(params.SessionId)),
+		})
+	}
+	store.setCwd(params.Cwd)
 
 	// A model recorded in the persisted conversation (a runtime switch)
 	// carries over instead of the configured default.
@@ -366,8 +376,82 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 
 	// Advertise the slash commands so the client can show its palette.
 	s.sendAvailableCommands(ctx, string(params.SessionId))
+	s.replayEvents(ctx, string(params.SessionId), store.events())
 
 	return acp.LoadSessionResponse{ConfigOptions: options}, nil
+}
+
+func (s *Service) replayEvents(ctx context.Context, sid string, events []sessiondata.Event) {
+	pendingTools := make(map[string][]acp.ToolCallId)
+	toolSeq := 0
+	for _, event := range events {
+		switch event.Type {
+		case sessiondata.EventUser:
+			s.sendUpdate(ctx, sid, acp.UpdateUserMessageText(event.Content))
+		case sessiondata.EventAssistant:
+			s.sendUpdate(ctx, sid, acp.UpdateAgentMessageText(event.Content))
+		case sessiondata.EventReasoning:
+			s.sendUpdate(ctx, sid, acp.UpdateAgentThoughtText(event.Content))
+		case sessiondata.EventTool:
+			if event.Status == sessiondata.ToolStart {
+				toolSeq++
+				id := acp.ToolCallId(fmt.Sprintf("replay-%s-%d", sid, toolSeq))
+				pendingTools[event.Name] = append(pendingTools[event.Name], id)
+				opts := []acp.ToolCallStartOpt{
+					acp.WithStartKind(toolKind(event.Name)),
+					acp.WithStartStatus(acp.ToolCallStatusInProgress),
+				}
+				if event.Arguments != "" && jsonValid(event.Arguments) {
+					opts = append(opts, acp.WithStartRawInput(jsonMap(event.Arguments)))
+				}
+				s.sendUpdate(ctx, sid, acp.StartToolCall(id, buildToolTitle(event.Name, event.Arguments), opts...))
+				continue
+			}
+			ids := pendingTools[event.Name]
+			if len(ids) == 0 {
+				continue
+			}
+			id := ids[0]
+			pendingTools[event.Name] = ids[1:]
+			if event.Status == sessiondata.ToolError {
+				s.sendUpdate(ctx, sid, acp.UpdateToolCall(id,
+					acp.WithUpdateStatus(acp.ToolCallStatusFailed),
+					acp.WithUpdateContent([]acp.ToolCallContent{
+						acp.ToolContent(acp.TextBlock(truncate("error: "+event.Result, 4000))),
+					}),
+				))
+				continue
+			}
+			opts := []acp.ToolCallUpdateOpt{
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+				acp.WithUpdateContent([]acp.ToolCallContent{
+					acp.ToolContent(acp.TextBlock(truncate(event.Result, 8000))),
+				}),
+			}
+			if event.Result != "" && jsonValid(event.Result) {
+				opts = append(opts, acp.WithUpdateRawOutput(jsonMap(event.Result)))
+			}
+			s.sendUpdate(ctx, sid, acp.UpdateToolCall(id, opts...))
+		case sessiondata.EventQuestion:
+			text := "问题：" + event.Content
+			if event.Result != "" {
+				text += "\n回答：" + event.Result
+			}
+			s.sendUpdate(ctx, sid, acp.UpdateAgentThoughtText(text))
+		case sessiondata.EventTodo:
+			entries := make([]acp.PlanEntry, 0, len(event.Todos))
+			for _, item := range event.Todos {
+				entries = append(entries, acp.PlanEntry{
+					Content:  item.Content,
+					Priority: acp.PlanEntryPriorityMedium,
+					Status:   planStatus(item.Status),
+				})
+			}
+			if len(entries) > 0 {
+				s.sendUpdate(ctx, sid, acp.UpdatePlan(entries...))
+			}
+		}
+	}
 }
 
 // CloseSession releases the in-memory state; the persisted conversation
@@ -380,10 +464,10 @@ func (s *Service) CloseSession(ctx context.Context, params acp.CloseSessionReque
 	return acp.CloseSessionResponse{}, nil
 }
 
-// ResumeSession continues a stored conversation under a fresh ACP session
-// id. Unlike session/load it does not replay the previous messages to the
-// client; the history is present as model context and new turns append to
-// the same on-disk conversation.
+// ResumeSession continues a stored conversation under its persisted ACP
+// session id. Unlike session/load it does not replay previous messages to the
+// client; the history is present as model context and new turns append to the
+// same on-disk conversation.
 func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	store := loadSessionStore(string(params.SessionId))
 	if store == nil {
@@ -391,11 +475,16 @@ func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionReq
 			"error": fmt.Sprintf("session not found: %s", string(params.SessionId)),
 		})
 	}
-	// The persisted session keeps its on-disk identity; the ACP session id is
-	// a fresh one so the client can treat it like a new session.
+	if cwd := store.cwd(); cwd != "" && cwd != params.Cwd {
+		return acp.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{
+			"error": fmt.Sprintf("session working directory mismatch: %s", string(params.SessionId)),
+		})
+	}
+	store.setCwd(params.Cwd)
+	// The resume response has no session ID field, so the client continues with
+	// the ID it supplied in the request.
 	s.mu.Lock()
-	s.nextSeq++
-	sid := fmt.Sprintf("sess-%d", s.nextSeq)
+	sid := string(params.SessionId)
 	agentName := store.agent()
 	if _, exists := s.cfg.Agents[agentName]; !exists {
 		agentName = s.agentName

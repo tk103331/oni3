@@ -73,6 +73,7 @@ type Event struct {
 	Agent     string     `json:"agent,omitempty"`
 	Model     string     `json:"model,omitempty"`
 	Skill     string     `json:"skill,omitempty"`
+	Cwd       string     `json:"cwd,omitempty"`
 	Content   string     `json:"content,omitempty"`
 	Name      string     `json:"name,omitempty"`
 	Arguments string     `json:"arguments,omitempty"`
@@ -94,6 +95,7 @@ type Session struct {
 	Agent   string
 	Model   string
 	Skill   string
+	Cwd     string
 	Created time.Time
 	Updated time.Time
 
@@ -177,6 +179,19 @@ func (s *Session) SetConfig(agent, model, skill string) error {
 	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill})
 }
 
+// SetCwd records the working directory associated with this conversation.
+func (s *Session) SetCwd(cwd string) error {
+	s.mu.Lock()
+	if !s.started {
+		s.Cwd = cwd
+		s.mu.Unlock()
+		return nil
+	}
+	agent, model, skill := s.Agent, s.Model, s.Skill
+	s.mu.Unlock()
+	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Cwd: cwd})
+}
+
 // AddQuestion records an ask_user question and the user's answer ("" when the
 // user cancelled).
 func (s *Session) AddQuestion(question, answer string) error {
@@ -236,6 +251,7 @@ func (s *Session) Append(ev Event) error {
 			Agent: s.Agent,
 			Model: s.Model,
 			Skill: s.Skill,
+			Cwd:   s.Cwd,
 		}
 		line, err := json.Marshal(header)
 		if err != nil {
@@ -274,6 +290,9 @@ func (s *Session) Append(ev Event) error {
 		s.Agent = ev.Agent
 		s.Model = ev.Model
 		s.Skill = ev.Skill
+		if ev.Cwd != "" {
+			s.Cwd = ev.Cwd
+		}
 	}
 	return nil
 }
@@ -356,12 +375,16 @@ func Load(id string) (*Session, error) {
 			s.Agent = ev.Agent
 			s.Model = ev.Model
 			s.Skill = ev.Skill
+			s.Cwd = ev.Cwd
 			s.Created = ev.Time
 		}
 		if ev.Type == EventConfig {
 			s.Agent = ev.Agent
 			s.Model = ev.Model
 			s.Skill = ev.Skill
+			if ev.Cwd != "" {
+				s.Cwd = ev.Cwd
+			}
 		}
 		s.events = append(s.events, ev)
 		if ev.Time.After(s.Updated) {

@@ -112,7 +112,7 @@ func (s *Service) clearSession(session *acpSession) string {
 	s.mu.Lock()
 	session.history = nil
 	session.titled = false
-	session.store = newSessionStore(s.sessionAgentName(session), s.sessionModel(session))
+	session.store = newSessionStore(s.sessionAgentName(session), s.sessionModel(session), session.cwd)
 	s.mu.Unlock()
 	return "已清空当前对话。"
 }
