@@ -15,6 +15,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/tk103331/oni3/config"
 	"github.com/tk103331/oni3/internal/osc7577"
+	"github.com/tk103331/oni3/internal/workdir"
 	"github.com/tk103331/oni3/tools/approval"
 )
 
@@ -141,6 +142,8 @@ func (e *ExecTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 			workDir = strings.Replace(workDir, "~", homeDir, 1)
 		}
 		cmd.Dir = workDir
+	} else if dir := workdir.From(ctx); dir != "" {
+		cmd.Dir = dir
 	}
 
 	// Set environment variables. The terminal's resume token is removed: a

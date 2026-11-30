@@ -92,6 +92,19 @@ func (s *Service) runSlashCommand(ctx context.Context, session *acpSession, prom
 	}
 }
 
+func isSkillSelectionCommand(prompt string) bool {
+	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), "/"))
+	i := strings.IndexAny(body, " \t:")
+	if i < 0 || !strings.EqualFold(body[:i], "skill") {
+		return false
+	}
+	return strings.TrimSpace(body[i+1:]) != ""
+}
+
+func isSkillSelectionSuccess(reply string) bool {
+	return strings.HasPrefix(reply, "已选择 skill:") || reply == "已取消 skill 选择。"
+}
+
 // clearSession starts a blank conversation: in-memory history is dropped and
 // the on-disk persistence continues under a fresh session file, mirroring
 // the TUI /clear. Model and skill selections carry over.

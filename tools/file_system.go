@@ -55,6 +55,7 @@ type fileSystemTool struct {
 	info       *schema.ToolInfo
 	root       string
 	rootReal   string
+	rootSet    bool
 	maxBytes   int64
 	maxEntries int
 	timeout    time.Duration
@@ -82,6 +83,7 @@ func NewFileSystemTool(name string, cfg config.Tool) (tool.InvokableTool, error)
 					return nil, fmt.Errorf("file_system: invalid root %q: %w", root, err)
 				}
 				t.root = abs
+				t.rootSet = true
 			}
 		}
 		if v, ok := cfg.Config["max_bytes"]; ok {
@@ -199,6 +201,24 @@ type fileSystemInput struct {
 }
 
 func (t *fileSystemTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
+	if workDir := WorkingDir(ctx); workDir != "" && !t.rootSet {
+		root, err := filepath.Abs(workDir)
+		if err != nil {
+			return t.fail("invalid session working directory %q: %v", workDir, err)
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			return t.fail("session working directory %q is not an accessible directory", workDir)
+		}
+		scoped := *t
+		scoped.root = filepath.Clean(root)
+		scoped.rootReal = scoped.root
+		if real, err := filepath.EvalSymlinks(scoped.root); err == nil {
+			scoped.rootReal = real
+		}
+		t = &scoped
+	}
+
 	var in fileSystemInput
 	if err := json.Unmarshal([]byte(argumentsInJSON), &in); err != nil {
 		return t.fail("invalid arguments: %v", err)

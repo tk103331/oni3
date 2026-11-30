@@ -104,8 +104,12 @@ func (t *commandLineTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	if t.workDir != "" {
-		cmd.Dir = t.workDir
+	workDir := t.workDir
+	if workDir == "" {
+		workDir = WorkingDir(ctx)
+	}
+	if workDir != "" {
+		cmd.Dir = workDir
 	}
 	// The terminal's resume token must not reach a child process: a program
 	// that can write to the terminal could register a resume command of its

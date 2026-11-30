@@ -198,6 +198,10 @@ func (s *Service) Prompt(ctx context.Context, params acp.PromptRequest) (acp.Pro
 	// with "/"; answer them directly instead of calling the model.
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		reply := s.runSlashCommand(ctx, session, prompt)
+		if isSkillSelectionCommand(prompt) && isSkillSelectionSuccess(reply) {
+			logger.Info("ACP", fmt.Sprintf("skill selection applied silently: session=%s text=%q", sid, truncate(prompt, 200)))
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
 		s.sendUpdate(ctx, sid, acp.UpdateUserMessageText(prompt))
 		s.sendUpdate(ctx, sid, acp.UpdateAgentMessageText(reply))
 		session.store.addUser(prompt)
@@ -223,6 +227,7 @@ func (s *Service) Prompt(ctx context.Context, params acp.PromptRequest) (acp.Pro
 	// The interactive tools (ask_user, todo_list, approvals) reach the
 	// client through the host instead of failing "interactive only".
 	hostCtx := tools.WithHost(ctx, &acpHost{svc: s, session: session})
+	hostCtx = tools.WithWorkingDir(hostCtx, session.cwd)
 
 	var answer strings.Builder
 	var thought strings.Builder
