@@ -25,9 +25,10 @@ import (
 // Service is the Oni3 ACP agent. It bridges ACP sessions to the
 // configured Eino ReAct agent and streams turns to the client.
 type Service struct {
-	agentName string
-	cfg       *config.Config
-	conn      *acp.AgentSideConnection
+	agentName          string
+	agentOptionEnabled bool
+	cfg                *config.Config
+	conn               *acp.AgentSideConnection
 
 	mu       sync.Mutex
 	sessions map[string]*acpSession
@@ -38,15 +39,16 @@ var _ acp.Agent = (*Service)(nil)
 
 // session holds one ACP conversation context.
 type acpSession struct {
-	id      string
-	cwd     string
-	agent   agent.Agent
-	history []*schema.Message // prior turns, replayed into every prompt
-	store   *sessionStore     // on-disk persistence shared with the TUI
-	titled  bool              // first-prompt title already reported
+	id        string
+	cwd       string
+	agentName string
+	agent     agent.Agent
+	history   []*schema.Message // prior turns, replayed into every prompt
+	store     *sessionStore     // on-disk persistence shared with the TUI
+	titled    bool              // first-prompt title already reported
 
-	// model/skill overrides chosen through session/set_config_option; they
-	// rebuild the eino agent for the next prompt.
+	// agent and model overrides use session/set_config_option; skill selection
+	// uses the /skill:{skillName} slash command.
 	modelOverride string
 	skillOverride string
 
@@ -64,10 +66,17 @@ type acpSession struct {
 // NewService creates an ACP agent bound to the given configured agent name.
 func NewService(agentName string, cfg *config.Config) *Service {
 	return &Service{
-		agentName: agentName,
-		cfg:       cfg,
-		sessions:  make(map[string]*acpSession),
+		agentName:          agentName,
+		agentOptionEnabled: true,
+		cfg:                cfg,
+		sessions:           make(map[string]*acpSession),
 	}
+}
+
+// SetAgentOptionEnabled controls whether ACP clients can select a configured
+// agent for each session. The CLI disables this when --agent is explicit.
+func (s *Service) SetAgentOptionEnabled(enabled bool) {
+	s.agentOptionEnabled = enabled
 }
 
 // SetAgentConnection implements acp.AgentConnAware; the SDK calls it right
@@ -116,10 +125,11 @@ func (s *Service) NewSession(ctx context.Context, params acp.NewSessionRequest) 
 	s.nextSeq++
 	sid := fmt.Sprintf("sess-%d", s.nextSeq)
 	s.sessions[sid] = &acpSession{
-		id:    sid,
-		cwd:   params.Cwd,
-		agent: einoAgent,
-		store: newSessionStore(s.agentName, s.currentModelName()),
+		id:        sid,
+		cwd:       params.Cwd,
+		agentName: s.agentName,
+		agent:     einoAgent,
+		store:     newSessionStore(s.agentName, s.currentModelName()),
 	}
 	if len(params.McpServers) > 0 {
 		// MCP servers come from config.yml; client-provided ones are ignored.
@@ -264,7 +274,7 @@ func (s *Service) Prompt(ctx context.Context, params acp.PromptRequest) (acp.Pro
 		if title != "" {
 			s.sendUpdate(ctx, sid, acp.SessionUpdate{
 				SessionInfoUpdate: &acp.SessionSessionInfoUpdate{
-					Title: strPtr(fmt.Sprintf("%s · %s", s.agentName, title)),
+					Title: strPtr(fmt.Sprintf("%s · %s", s.sessionAgentName(session), title)),
 				},
 			})
 		}
@@ -318,11 +328,15 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 	// A model recorded in the persisted conversation (a runtime switch)
 	// carries over instead of the configured default.
 	modelOverride := store.model()
+	agentName := store.agent()
+	if _, exists := s.cfg.Agents[agentName]; !exists {
+		agentName = s.agentName
+	}
 	factory := agent.NewFactory(s.cfg)
 	if modelOverride != "" {
 		factory = factory.WithModel(modelOverride)
 	}
-	einoAgent, err := factory.CreateAgent(s.agentName)
+	einoAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
 		return acp.LoadSessionResponse{}, fmt.Errorf("failed to create agent: %w", err)
 	}
@@ -332,6 +346,7 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 	loaded := &acpSession{
 		id:            string(params.SessionId),
 		cwd:           params.Cwd,
+		agentName:     agentName,
 		agent:         einoAgent,
 		history:       append([]*schema.Message(nil), history...),
 		store:         store,
@@ -376,12 +391,17 @@ func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionReq
 	s.mu.Lock()
 	s.nextSeq++
 	sid := fmt.Sprintf("sess-%d", s.nextSeq)
+	agentName := store.agent()
+	if _, exists := s.cfg.Agents[agentName]; !exists {
+		agentName = s.agentName
+	}
 	loaded := &acpSession{
-		id:      sid,
-		cwd:     params.Cwd,
-		history: append([]*schema.Message(nil), store.history()...),
-		store:   store,
-		titled:  true,
+		id:        sid,
+		cwd:       params.Cwd,
+		agentName: agentName,
+		history:   append([]*schema.Message(nil), store.history()...),
+		store:     store,
+		titled:    true,
 	}
 	// A model recorded in the persisted conversation (a runtime /model or
 	// config-option switch) carries over instead of the configured default.
@@ -396,7 +416,7 @@ func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionReq
 	if loaded.modelOverride != "" {
 		factory = factory.WithModel(loaded.modelOverride)
 	}
-	einoAgent, err := factory.CreateAgent(s.agentName)
+	einoAgent, err := factory.CreateAgent(loaded.agentName)
 	if err != nil {
 		s.mu.Lock()
 		delete(s.sessions, sid)

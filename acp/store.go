@@ -47,6 +47,20 @@ func (s *sessionStore) model() string {
 	return s.sess.Model
 }
 
+func (s *sessionStore) agent() string {
+	if s == nil || s.sess == nil {
+		return ""
+	}
+	return s.sess.Agent
+}
+
+func (s *sessionStore) setAgent(agent, model string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	_ = s.sess.SetConfig(agent, model, s.sess.Skill)
+}
+
 // setModel records a runtime model switch in the persisted conversation.
 func (s *sessionStore) setModel(model string) {
 	if s == nil || s.sess == nil {

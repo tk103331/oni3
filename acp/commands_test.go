@@ -29,6 +29,9 @@ func TestAvailableCommands(t *testing.T) {
 			t.Fatalf("availableCommands missing %q: %v", want, names)
 		}
 	}
+	if !contains(names, "skill:review") {
+		t.Fatalf("availableCommands missing skill command /skill:review: %v", names)
+	}
 
 	// Without configured skills the /skill command is not advertised.
 	cfg.Skills = nil

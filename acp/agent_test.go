@@ -129,11 +129,18 @@ func TestSessionConfigOptions(t *testing.T) {
 	sess := &acpSession{}
 	options := s.sessionConfigOptions(sess)
 	if len(options) != 2 {
-		t.Fatalf("options = %d, want 2 (model + skill)", len(options))
+		t.Fatalf("options = %d, want agent + model selectors", len(options))
 	}
-	modelSel := options[0].Select
+	agentSel := options[0].Select
+	if agentSel == nil || agentSel.Id != acp.SessionConfigId(configOptionAgent) {
+		t.Fatalf("first option is not the agent selector: %+v", options[0])
+	}
+	if agentSel.CurrentValue != acp.SessionConfigValueId("OniThree") {
+		t.Fatalf("current agent = %q, want OniThree", agentSel.CurrentValue)
+	}
+	modelSel := options[1].Select
 	if modelSel == nil || modelSel.Id != acp.SessionConfigId(configOptionModel) {
-		t.Fatalf("first option is not the model selector: %+v", options[0])
+		t.Fatalf("second option is not the model selector: %+v", options[1])
 	}
 	if modelSel.CurrentValue != acp.SessionConfigValueId("alpha") {
 		t.Fatalf("current model = %q, want alpha (agent default)", modelSel.CurrentValue)
@@ -141,19 +148,18 @@ func TestSessionConfigOptions(t *testing.T) {
 	if len(*modelSel.Options.Ungrouped) != 2 {
 		t.Fatalf("model options = %d, want 2", len(*modelSel.Options.Ungrouped))
 	}
-	skillSel := options[1].Select
-	if skillSel == nil || len(*skillSel.Options.Ungrouped) != 2 {
-		t.Fatalf("skill options should be off + review: %+v", options[1])
-	}
-	if skillSel.CurrentValue != acp.SessionConfigValueId(optionOff) {
-		t.Fatalf("current skill = %q, want off", skillSel.CurrentValue)
-	}
 
 	// A model override shows through as the current value.
 	sess.modelOverride = "beta"
 	options = s.sessionConfigOptions(sess)
-	if options[0].Select.CurrentValue != acp.SessionConfigValueId("beta") {
-		t.Fatalf("current model = %q, want beta", options[0].Select.CurrentValue)
+	if options[1].Select.CurrentValue != acp.SessionConfigValueId("beta") {
+		t.Fatalf("current model = %q, want beta", options[1].Select.CurrentValue)
+	}
+
+	s.SetAgentOptionEnabled(false)
+	options = s.sessionConfigOptions(sess)
+	if len(options) != 1 || options[0].Select.Id != acp.SessionConfigId(configOptionModel) {
+		t.Fatalf("agent selector should be hidden when disabled: %+v", options)
 	}
 }
 
@@ -183,10 +189,10 @@ func TestSetSessionConfigOptionModelSwitch(t *testing.T) {
 		t.Fatalf("override = %q, want beta", sess.modelOverride)
 	}
 	if len(resp.ConfigOptions) != 2 {
-		t.Fatalf("response options = %d, want 2", len(resp.ConfigOptions))
+		t.Fatalf("response options = %d, want agent + model selectors", len(resp.ConfigOptions))
 	}
-	if resp.ConfigOptions[0].Select.CurrentValue != acp.SessionConfigValueId("beta") {
-		t.Fatalf("response current model = %q, want beta", resp.ConfigOptions[0].Select.CurrentValue)
+	if resp.ConfigOptions[1].Select.CurrentValue != acp.SessionConfigValueId("beta") {
+		t.Fatalf("response current model = %q, want beta", resp.ConfigOptions[1].Select.CurrentValue)
 	}
 
 	// Unknown model -> invalid params.
@@ -226,7 +232,63 @@ func TestSetSessionConfigOptionModelSwitch(t *testing.T) {
 	}
 }
 
-func TestSetSessionConfigOptionSkillSwitch(t *testing.T) {
+func TestSetSessionConfigOptionAgentSwitch(t *testing.T) {
+	cfg := &config.Config{
+		Agents: map[string]config.Agent{
+			"onthree": {Name: "OniThree"},
+			"helper":  {Name: "Helper"},
+		},
+	}
+	s := NewService("onthree", cfg)
+	sess := &acpSession{agentName: "onthree", store: newSessionStore("onthree", "")}
+	s.sessions["sess-1"] = sess
+
+	options := s.sessionConfigOptions(sess)
+	if options[0].Select.CurrentValue != acp.SessionConfigValueId("onthree") {
+		t.Fatalf("default agent = %q, want built-in onthree", options[0].Select.CurrentValue)
+	}
+
+	resp, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionAgent),
+			Value:     acp.SessionConfigValueId("helper"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("agent switch failed: %v", err)
+	}
+	if sess.agentName != "helper" || sess.store.agent() != "helper" {
+		t.Fatalf("agent switch not persisted: session=%q store=%q", sess.agentName, sess.store.agent())
+	}
+	if resp.ConfigOptions[0].Select.CurrentValue != acp.SessionConfigValueId("helper") {
+		t.Fatalf("response current agent = %q, want helper", resp.ConfigOptions[0].Select.CurrentValue)
+	}
+}
+
+func TestSetSessionConfigOptionAgentSwitchDisabled(t *testing.T) {
+	cfg := &config.Config{Agents: map[string]config.Agent{"onthree": {}, "helper": {}}}
+	s := NewService("onthree", cfg)
+	s.SetAgentOptionEnabled(false)
+	sess := &acpSession{agentName: "onthree", store: newSessionStore("onthree", "")}
+	s.sessions["sess-1"] = sess
+
+	_, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionAgent),
+			Value:     acp.SessionConfigValueId("helper"),
+		},
+	})
+	if err == nil {
+		t.Fatal("agent selection should be rejected when disabled")
+	}
+	if sess.agentName != "onthree" {
+		t.Fatalf("agent changed while selection was disabled: %q", sess.agentName)
+	}
+}
+
+func TestSetSessionConfigOptionDoesNotExposeSkill(t *testing.T) {
 	cfg := &config.Config{
 		Agents: map[string]config.Agent{"OniThree": {}},
 		Skills: map[string]config.Skill{"review": {Description: "代码审查"}},
@@ -238,30 +300,15 @@ func TestSetSessionConfigOptionSkillSwitch(t *testing.T) {
 	_, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
 		ValueId: &acp.SetSessionConfigOptionValueId{
 			SessionId: "sess-1",
-			ConfigId:  acp.SessionConfigId(configOptionSkill),
+			ConfigId:  acp.SessionConfigId("skill"),
 			Value:     acp.SessionConfigValueId("review"),
 		},
 	})
-	if err != nil {
-		t.Fatalf("skill switch failed: %v", err)
-	}
-	if sess.skillOverride != "review" {
-		t.Fatalf("override = %q, want review", sess.skillOverride)
-	}
-
-	// "off" clears the skill.
-	_, err = s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
-		ValueId: &acp.SetSessionConfigOptionValueId{
-			SessionId: "sess-1",
-			ConfigId:  acp.SessionConfigId(configOptionSkill),
-			Value:     acp.SessionConfigValueId(optionOff),
-		},
-	})
-	if err != nil {
-		t.Fatalf("skill off failed: %v", err)
+	if err == nil {
+		t.Fatal("skill config option should be rejected")
 	}
 	if sess.skillOverride != "" {
-		t.Fatalf("override = %q, want empty after off", sess.skillOverride)
+		t.Fatalf("skill config option changed override to %q", sess.skillOverride)
 	}
 }
 
@@ -316,7 +363,7 @@ func TestResumeSession(t *testing.T) {
 		t.Fatalf("resume failed: %v", err)
 	}
 	if len(resp.ConfigOptions) != 2 {
-		t.Fatalf("resume response options = %d, want 2", len(resp.ConfigOptions))
+		t.Fatalf("resume response options = %d, want agent + model selectors", len(resp.ConfigOptions))
 	}
 	// The resumed session lives under a fresh ACP id and keeps the history.
 	var resumed *acpSession

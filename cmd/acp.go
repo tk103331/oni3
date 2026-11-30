@@ -35,6 +35,7 @@ Without --agent the built-in OniThree agent is served.`,
 		}
 
 		agentName, _ := cmd.Flags().GetString("agent")
+		agentOptionEnabled := agentName == ""
 
 		if agentName == "" {
 			// Without --agent, serve the built-in OniThree agent so `oni3 acp`
@@ -66,6 +67,7 @@ Without --agent the built-in OniThree agent is served.`,
 
 		// The SDK spawns its own read loop and signals disconnect via Done().
 		svc := acp.NewService(agentName, cfg)
+		svc.SetAgentOptionEnabled(agentOptionEnabled)
 		conn := acpsdk.NewAgentSideConnection(svc, os.Stdout, os.Stdin)
 		svc.SetAgentConnection(conn)
 		logger.Debug("ACP", "Serving Agent Client Protocol over stdio")

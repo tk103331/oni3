@@ -11,18 +11,29 @@ import (
 	"github.com/tk103331/oni3/logger"
 )
 
-// Session config options exposed to ACP clients: the model selector mirrors
-// the TUI /model command and the skill selector mirrors /skill. Both apply
-// per session and rebuild the eino agent for the next prompt.
+// Session config options exposed to ACP clients. Skill selection is handled
+// by the /skill:{skillName} slash commands.
 const (
+	configOptionAgent = "agent"
 	configOptionModel = "model"
-	configOptionSkill = "skill"
-	// optionOff is the "no override" value of the skill selector.
-	optionOff = "off"
 )
+
+const optionOff = "off"
 
 // sessionConfigOptions renders the current options for one session.
 func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigOption {
+	var agentOptions acp.SessionConfigSelectOptionsUngrouped
+	if s.agentOptionEnabled {
+		agentOptions = make(acp.SessionConfigSelectOptionsUngrouped, 0, len(s.cfg.Agents))
+		for _, name := range sortedKeys(s.cfg.Agents) {
+			displayName := s.cfg.AgentDisplayName(name)
+			agentOptions = append(agentOptions, acp.SessionConfigSelectOption{
+				Name:  displayName,
+				Value: acp.SessionConfigValueId(name),
+			})
+		}
+	}
+
 	modelOptions := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(s.cfg.Models))
 	for _, name := range sortedModelNames(s.cfg) {
 		modelOptions = append(modelOptions, acp.SessionConfigSelectOption{
@@ -30,53 +41,29 @@ func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigO
 			Value: acp.SessionConfigValueId(name),
 		})
 	}
-	currentModel := session.modelOverride
-	if currentModel == "" {
-		currentModel = s.currentModelName()
-	}
+	currentModel := s.sessionModel(session)
 
-	skillOptions := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(s.cfg.Skills)+1)
-	skillOptions = append(skillOptions, acp.SessionConfigSelectOption{
-		Name:        optionOff,
-		Value:       acp.SessionConfigValueId(optionOff),
-		Description: strPtr("不启用任何 skill"),
-	})
-	for _, name := range sortedKeys(s.cfg.Skills) {
-		skill := s.cfg.Skills[name]
-		opt := acp.SessionConfigSelectOption{
-			Name:  name,
-			Value: acp.SessionConfigValueId(name),
-		}
-		if skill.Description != "" {
-			opt.Description = strPtr(skill.Description)
-		}
-		skillOptions = append(skillOptions, opt)
-	}
-	currentSkill := session.skillOverride
-	if currentSkill == "" {
-		currentSkill = optionOff
-	}
-
-	return []acp.SessionConfigOption{
-		{Select: &acp.SessionConfigOptionSelect{
+	options := make([]acp.SessionConfigOption, 0, 2)
+	if s.agentOptionEnabled {
+		options = append(options, acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
 			Type:         "select",
-			Id:           acp.SessionConfigId(configOptionModel),
-			Name:         "模型",
-			CurrentValue: acp.SessionConfigValueId(currentModel),
-			Options:      acp.SessionConfigSelectOptions{Ungrouped: &modelOptions},
-		}},
-		{Select: &acp.SessionConfigOptionSelect{
-			Type:         "select",
-			Id:           acp.SessionConfigId(configOptionSkill),
-			Name:         "技能",
-			CurrentValue: acp.SessionConfigValueId(currentSkill),
-			Options:      acp.SessionConfigSelectOptions{Ungrouped: &skillOptions},
-		}},
+			Id:           acp.SessionConfigId(configOptionAgent),
+			Name:         "Agent",
+			CurrentValue: acp.SessionConfigValueId(s.sessionAgentName(session)),
+			Options:      acp.SessionConfigSelectOptions{Ungrouped: &agentOptions},
+		}})
 	}
+	options = append(options, acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
+		Type:         "select",
+		Id:           acp.SessionConfigId(configOptionModel),
+		Name:         "模型",
+		CurrentValue: acp.SessionConfigValueId(currentModel),
+		Options:      acp.SessionConfigSelectOptions{Ungrouped: &modelOptions},
+	}})
+	return options
 }
 
-// SetSessionConfigOption applies a model or skill switch and rebuilds the
-// agent of that session, mirroring the TUI /model and /skill commands.
+// SetSessionConfigOption applies a session agent or model switch.
 func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
 	var configID, value, sid string
 	switch {
@@ -106,36 +93,35 @@ func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSess
 	s.mu.Unlock()
 
 	switch configID {
+	case configOptionAgent:
+		if !s.agentOptionEnabled {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
+				"error": "agent selection is disabled when --agent is specified",
+			})
+		}
+		if _, exists := s.cfg.Agents[value]; !exists {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
+				"error": fmt.Sprintf("Agent 不存在: %s", value),
+			})
+		}
+		if err := s.rebuildSessionAgent(session, value, session.modelOverride, session.skillOverride); err != nil {
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch agent failed: %w", err)
+		}
+		session.agentName = value
+		session.store.setAgent(value, s.sessionModel(session))
+		logger.Info("ACP", fmt.Sprintf("agent switched: session=%s agent=%s", sid, value))
 	case configOptionModel:
 		if _, exists := s.cfg.Models[value]; !exists {
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 				"error": fmt.Sprintf("模型不存在: %s", value),
 			})
 		}
-		if err := s.rebuildSessionAgent(session, value, session.skillOverride); err != nil {
+		if err := s.rebuildSessionAgent(session, s.sessionAgentName(session), value, session.skillOverride); err != nil {
 			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch model failed: %w", err)
 		}
 		session.modelOverride = value
 		session.store.setModel(value)
 		logger.Info("ACP", fmt.Sprintf("model switched: session=%s model=%s", sid, value))
-	case configOptionSkill:
-		if value != optionOff {
-			if _, exists := s.cfg.Skills[value]; !exists {
-				return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
-					"error": fmt.Sprintf("skill 不存在: %s", value),
-				})
-			}
-		}
-		skill := ""
-		if value != optionOff {
-			skill = value
-		}
-		if err := s.rebuildSessionAgent(session, session.modelOverride, skill); err != nil {
-			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch skill failed: %w", err)
-		}
-		session.skillOverride = skill
-		session.store.setSkill(skill)
-		logger.Info("ACP", fmt.Sprintf("skill switched: session=%s skill=%s", sid, value))
 	default:
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 			"error": fmt.Sprintf("unknown config option: %s", configID),
@@ -151,7 +137,7 @@ func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSess
 
 // rebuildSessionAgent recreates the eino agent with the given overrides.
 // It swaps the agent only on success, so a failed rebuild keeps the old one.
-func (s *Service) rebuildSessionAgent(session *acpSession, model, skill string) error {
+func (s *Service) rebuildSessionAgent(session *acpSession, agentName, model, skill string) error {
 	factory := agent.NewFactory(s.cfg)
 	if model != "" {
 		factory = factory.WithModel(model)
@@ -159,7 +145,7 @@ func (s *Service) rebuildSessionAgent(session *acpSession, model, skill string) 
 	if skill != "" {
 		factory = factory.WithSkill(skill)
 	}
-	newAgent, err := factory.CreateAgent(s.agentName)
+	newAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
 		return err
 	}
@@ -167,6 +153,13 @@ func (s *Service) rebuildSessionAgent(session *acpSession, model, skill string) 
 	session.agent = newAgent
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *Service) sessionAgentName(session *acpSession) string {
+	if session != nil && session.agentName != "" {
+		return session.agentName
+	}
+	return s.agentName
 }
 
 // sortedModelNames lists the configured models alphabetically.

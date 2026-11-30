@@ -14,8 +14,8 @@ import (
 // command palette and send them back as ordinary prompt text; Prompt
 // recognizes the leading slash and answers directly without calling the
 // model. Only commands that work without the TUI's interactive panels are
-// listed (no /theme, /provider, /mcp, /agent or /resume), and /model + /skill
-// mirror the session/set_config_option selectors.
+// listed (no /theme, /provider, /mcp, /agent or /resume). Skills are exposed
+// as individual /skill:{skillName} commands.
 func availableCommands(cfg *config.Config) []acp.AvailableCommand {
 	commands := []acp.AvailableCommand{
 		{Name: "clear", Description: "清空当前对话"},
@@ -28,9 +28,18 @@ func availableCommands(cfg *config.Config) []acp.AvailableCommand {
 	if len(cfg.Skills) > 0 {
 		commands = append(commands, acp.AvailableCommand{
 			Name:        "skill",
-			Description: "切换 skill（off 取消选择）",
-			Input:       unstructuredInput("skill 名或 off"),
+			Description: "列出可用 skill（使用 /skill:{skillName} 选择，/skill:off 取消）",
 		})
+		for _, name := range sortedKeys(cfg.Skills) {
+			description := "选择 skill: " + name
+			if cfg.Skills[name].Description != "" {
+				description = cfg.Skills[name].Description
+			}
+			commands = append(commands, acp.AvailableCommand{
+				Name:        "skill:" + name,
+				Description: description,
+			})
+		}
 	}
 	commands = append(commands,
 		acp.AvailableCommand{Name: "tools", Description: "列出当前 agent 可用的工具"},
@@ -90,7 +99,7 @@ func (s *Service) clearSession(session *acpSession) string {
 	s.mu.Lock()
 	session.history = nil
 	session.titled = false
-	session.store = newSessionStore(s.agentName, s.sessionModel(session))
+	session.store = newSessionStore(s.sessionAgentName(session), s.sessionModel(session))
 	s.mu.Unlock()
 	return "已清空当前对话。"
 }
@@ -104,7 +113,7 @@ func (s *Service) commandSwitchModel(ctx context.Context, session *acpSession, a
 	if _, ok := s.cfg.Models[arg]; !ok {
 		return "模型不存在: " + arg + "\n可用模型：" + strings.Join(sortedModelNames(s.cfg), ", ")
 	}
-	if err := s.rebuildSessionAgent(session, arg, session.skillOverride); err != nil {
+	if err := s.rebuildSessionAgent(session, s.sessionAgentName(session), arg, session.skillOverride); err != nil {
 		return fmt.Sprintf("切换模型失败: %v", err)
 	}
 	session.modelOverride = arg
@@ -113,8 +122,8 @@ func (s *Service) commandSwitchModel(ctx context.Context, session *acpSession, a
 	return "已切换模型: " + arg
 }
 
-// commandSwitchSkill mirrors session/set_config_option skill switches for
-// the /skill command. Without an argument it lists the configured skills.
+// commandSwitchSkill handles /skill:{skillName} and the /skill listing/off
+// forms.
 func (s *Service) commandSwitchSkill(ctx context.Context, session *acpSession, arg string) string {
 	// The argument is "<name> [消息]": a message is accepted for parity with
 	// the TUI, but ACP turns run from the next prompt, so it is not sent here.
@@ -123,7 +132,7 @@ func (s *Service) commandSwitchSkill(ctx context.Context, session *acpSession, a
 		name, message = arg[:i], strings.TrimSpace(arg[i+1:])
 	}
 	if name == "" {
-		return "用法：/skill <name> [消息] 或 /skill:<name>（用 /skill off 取消选择）\n可用 skill：" +
+		return "用法：/skill:{skillName}（用 /skill:off 取消选择）\n可用 skill：" +
 			strings.Join(append([]string{"off"}, sortedKeys(s.cfg.Skills)...), ", ")
 	}
 	skill := ""
@@ -134,12 +143,11 @@ func (s *Service) commandSwitchSkill(ctx context.Context, session *acpSession, a
 		}
 		skill = name
 	}
-	if err := s.rebuildSessionAgent(session, session.modelOverride, skill); err != nil {
+	if err := s.rebuildSessionAgent(session, s.sessionAgentName(session), session.modelOverride, skill); err != nil {
 		return fmt.Sprintf("切换 skill 失败: %v", err)
 	}
 	session.skillOverride = skill
 	session.store.setSkill(skill)
-	s.notifyConfigOptions(ctx, session)
 	if skill == "" {
 		return "已取消 skill 选择。"
 	}
@@ -151,7 +159,7 @@ func (s *Service) commandSwitchSkill(ctx context.Context, session *acpSession, a
 
 // toolsText lists the tools of the session's effective agent configuration.
 func (s *Service) toolsText(session *acpSession) string {
-	agentCfg, ok := s.cfg.Agents[s.agentName]
+	agentCfg, ok := s.cfg.Agents[s.sessionAgentName(session)]
 	if !ok {
 		return "无法读取当前 agent 配置"
 	}
@@ -185,11 +193,11 @@ func (s *Service) statusText(session *acpSession) string {
 		skill = "off"
 	}
 	mcp := "未配置"
-	if agentCfg, ok := s.cfg.Agents[s.agentName]; ok && len(agentCfg.MCPServers) > 0 {
+	if agentCfg, ok := s.cfg.Agents[s.sessionAgentName(session)]; ok && len(agentCfg.MCPServers) > 0 {
 		mcp = fmt.Sprintf("%d 个已启用", len(agentCfg.MCPServers))
 	}
 	return fmt.Sprintf("当前状态：\n  agent: %s\n  model: %s\n  skill: %s\n  MCP: %s\n  工作目录: %s",
-		s.agentName, s.sessionModel(session), skill, mcp, session.cwd)
+		s.sessionAgentName(session), s.sessionModel(session), skill, mcp, session.cwd)
 }
 
 // sessionModel is the model the session currently resolves to.
@@ -197,12 +205,13 @@ func (s *Service) sessionModel(session *acpSession) string {
 	if session.modelOverride != "" {
 		return session.modelOverride
 	}
+	if agentCfg, ok := s.cfg.Agents[s.sessionAgentName(session)]; ok && agentCfg.Model != "" {
+		return agentCfg.Model
+	}
 	return s.currentModelName()
 }
 
-// notifyConfigOptions pushes the option state to the client after a command
-// switched the model or skill, so its selectors stay in sync with the
-// session/set_config_option values.
+// notifyConfigOptions pushes the model option state after a /model command.
 func (s *Service) notifyConfigOptions(ctx context.Context, session *acpSession) {
 	s.mu.Lock()
 	options := s.sessionConfigOptions(session)
