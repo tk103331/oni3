@@ -66,20 +66,23 @@ const (
 
 // Event is one line of a session file. Fields are used depending on Type.
 type Event struct {
-	Type      string     `json:"type"`
-	Time      time.Time  `json:"time"`
-	ID        string     `json:"id,omitempty"`
-	Kind      string     `json:"kind,omitempty"`
-	Agent     string     `json:"agent,omitempty"`
-	Model     string     `json:"model,omitempty"`
-	Skill     string     `json:"skill,omitempty"`
-	Cwd       string     `json:"cwd,omitempty"`
-	Content   string     `json:"content,omitempty"`
-	Name      string     `json:"name,omitempty"`
-	Arguments string     `json:"arguments,omitempty"`
-	Result    string     `json:"result,omitempty"`
-	Status    string     `json:"status,omitempty"`
-	Todos     []TodoItem `json:"todos,omitempty"`
+	Type           string     `json:"type"`
+	Time           time.Time  `json:"time"`
+	ID             string     `json:"id,omitempty"`
+	Kind           string     `json:"kind,omitempty"`
+	Agent          string     `json:"agent,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Skill          string     `json:"skill,omitempty"`
+	Cwd            string     `json:"cwd,omitempty"`
+	MessageID      string     `json:"messageId,omitempty"`
+	IdempotencyKey string     `json:"idempotencyKey,omitempty"`
+	ACPContent     string     `json:"acpContent,omitempty"`
+	Content        string     `json:"content,omitempty"`
+	Name           string     `json:"name,omitempty"`
+	Arguments      string     `json:"arguments,omitempty"`
+	Result         string     `json:"result,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Todos          []TodoItem `json:"todos,omitempty"`
 }
 
 // TodoItem is one persisted task-list entry.
@@ -135,9 +138,24 @@ func (s *Session) AddUser(text string) error {
 	return s.addText(EventUser, text)
 }
 
+// AddACPUser records an ACP v2 user message with its wire identity and retry key.
+func (s *Session) AddACPUser(text, messageID, idempotencyKey string) error {
+	return s.Append(Event{Type: EventUser, Content: text, MessageID: messageID, IdempotencyKey: idempotencyKey})
+}
+
+// AddACPUserContent records a v2 user message with its replayable wire content.
+func (s *Session) AddACPUserContent(text, messageID, idempotencyKey, content string) error {
+	return s.Append(Event{Type: EventUser, Content: text, MessageID: messageID, IdempotencyKey: idempotencyKey, ACPContent: content})
+}
+
 // AddAssistant appends an assistant turn.
 func (s *Session) AddAssistant(text string) error {
 	return s.addText(EventAssistant, text)
+}
+
+// AddACPAssistant records an ACP v2 assistant message with its wire identity.
+func (s *Session) AddACPAssistant(text, messageID string) error {
+	return s.Append(Event{Type: EventAssistant, Content: text, MessageID: messageID})
 }
 
 // AddReasoning appends a model thinking block.
@@ -190,6 +208,41 @@ func (s *Session) SetCwd(cwd string) error {
 	agent, model, skill := s.Agent, s.Model, s.Skill
 	s.mu.Unlock()
 	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Cwd: cwd})
+}
+
+// Persist writes the session header even when the session has no events yet.
+func (s *Session) Persist() error {
+	if !validID(s.ID) {
+		return fmt.Errorf("invalid session id: %q", s.ID)
+	}
+	path := filePath(s.ID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		return nil
+	}
+	header := Event{
+		Type:  EventSession,
+		Time:  s.Created,
+		ID:    s.ID,
+		Kind:  s.Kind,
+		Agent: s.Agent,
+		Model: s.Model,
+		Skill: s.Skill,
+		Cwd:   s.Cwd,
+	}
+	line, err := json.Marshal(header)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, append(line, '\n'), 0600); err != nil {
+		return err
+	}
+	s.started = true
+	return nil
 }
 
 // AddQuestion records an ask_user question and the user's answer ("" when the
@@ -482,6 +535,18 @@ func Find(kind, prefix string) (*Session, error) {
 	default:
 		return nil, fmt.Errorf("ambiguous session id %q (%d matches)", prefix, len(matches))
 	}
+}
+
+// Delete removes one persisted session. Unknown or invalid IDs are no-ops.
+func Delete(id string) error {
+	if !validID(id) {
+		return nil
+	}
+	err := os.Remove(filePath(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 // Dir returns the session storage directory.

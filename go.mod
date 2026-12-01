@@ -1,6 +1,6 @@
 module github.com/tk103331/oni3
 
-go 1.25
+go 1.27.0
 
 require (
 	github.com/MoeForge/moejs v0.1.0
@@ -28,6 +28,7 @@ require (
 	github.com/cloudwego/eino-ext/components/tool/wikipedia v0.0.0-20261109121412-fa3cb9b7ad6a
 	github.com/coder/acp-go-sdk v0.13.5
 	github.com/eino-contrib/jsonschema v1.0.3
+	github.com/ironpark/acp-go v0.8.0
 	github.com/mark3labs/mcp-go v0.43.0
 	github.com/muesli/termenv v0.16.0
 	github.com/spf13/cobra v1.10.1

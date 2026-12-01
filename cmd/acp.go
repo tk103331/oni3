@@ -1,14 +1,20 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/cloudwego/eino-ext/callbacks/langfuse"
 	"github.com/cloudwego/eino/callbacks"
 	acpsdk "github.com/coder/acp-go-sdk"
+	acpv2sdk "github.com/ironpark/acp-go"
+	"github.com/ironpark/acp-go/acp2"
 	"github.com/spf13/cobra"
 	"github.com/tk103331/oni3/acp"
 	"github.com/tk103331/oni3/config"
@@ -65,17 +71,45 @@ Without --agent the built-in OniThree agent is served.`,
 			ctx = context.Background()
 		}
 
-		// The SDK spawns its own read loop and signals disconnect via Done().
-		svc := acp.NewService(agentName, cfg)
-		svc.SetAgentOptionEnabled(agentOptionEnabled)
-		conn := acpsdk.NewAgentSideConnection(svc, os.Stdout, os.Stdin)
-		svc.SetAgentConnection(conn)
-		logger.Debug("ACP", "Serving Agent Client Protocol over stdio")
-
-		<-conn.Done()
-		_ = ctx
-		return nil
+		return serveACP(ctx, agentName, agentOptionEnabled, cfg)
 	},
+}
+
+// serveACP reads initialize once to route the connection to the v1 or v2
+// protocol implementation. Both SDKs continue reading the same buffered
+// stream, with the initialize line replayed to the selected connection.
+func serveACP(ctx context.Context, agentName string, agentOptionEnabled bool, cfg *config.Config) error {
+	reader := bufio.NewReader(os.Stdin)
+	first, err := reader.ReadBytes('\n')
+	if err != nil && len(first) == 0 {
+		return err
+	}
+	var initialize struct {
+		Method string `json:"method"`
+		Params struct {
+			ProtocolVersion int `json:"protocolVersion"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(first, &initialize) != nil || initialize.Method != "initialize" {
+		return fmt.Errorf("first ACP message must be initialize")
+	}
+	input := io.MultiReader(bytes.NewReader(first), reader)
+	logger.Debug("ACP", fmt.Sprintf("Serving ACP protocol v%d over stdio", initialize.Params.ProtocolVersion))
+	if initialize.Params.ProtocolVersion >= 2 {
+		transport := acpv2sdk.NewStdioTransport(input, os.Stdout)
+		conn := acp2.NewAgentSideConnection(func(c *acp2.AgentSideConnection) acp2.Agent {
+			svc := acp.NewV2Service(agentName, cfg, c.Client())
+			svc.SetAgentOptionEnabled(agentOptionEnabled)
+			return svc
+		}, transport)
+		return conn.Start(ctx)
+	}
+	svc := acp.NewService(agentName, cfg)
+	svc.SetAgentOptionEnabled(agentOptionEnabled)
+	conn := acpsdk.NewAgentSideConnection(svc, os.Stdout, input)
+	svc.SetAgentConnection(conn)
+	<-conn.Done()
+	return nil
 }
 
 func init() {

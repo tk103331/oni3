@@ -75,6 +75,13 @@ func (s *sessionStore) setCwd(cwd string) {
 	_ = s.sess.SetCwd(cwd)
 }
 
+func (s *sessionStore) persist() error {
+	if s == nil || s.sess == nil {
+		return fmt.Errorf("session store is unavailable")
+	}
+	return s.sess.Persist()
+}
+
 func (s *sessionStore) setAgent(agent, model string) {
 	if s == nil || s.sess == nil {
 		return
@@ -107,11 +114,32 @@ func (s *sessionStore) addUser(text string) {
 	_ = s.sess.AddUser(text)
 }
 
+func (s *sessionStore) addACPUser(text, messageID, idempotencyKey string) error {
+	if s == nil || s.sess == nil {
+		return fmt.Errorf("session store is unavailable")
+	}
+	return s.sess.AddACPUser(text, messageID, idempotencyKey)
+}
+
+func (s *sessionStore) addACPUserContent(text, messageID, idempotencyKey, content string) error {
+	if s == nil || s.sess == nil {
+		return fmt.Errorf("session store is unavailable")
+	}
+	return s.sess.AddACPUserContent(text, messageID, idempotencyKey, content)
+}
+
 func (s *sessionStore) addAssistant(text string) {
 	if s == nil || s.sess == nil {
 		return
 	}
 	_ = s.sess.AddAssistant(text)
+}
+
+func (s *sessionStore) addACPAssistant(text, messageID string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	_ = s.sess.AddACPAssistant(text, messageID)
 }
 
 // flushThought persists the reasoning streamed during the turn as one block.
@@ -142,6 +170,20 @@ func (s *sessionStore) addToolEnd(name, result string, failed bool) {
 		return
 	}
 	_ = s.sess.AddToolEnd(name, result, failed)
+}
+
+func (s *sessionStore) addQuestion(question, answer string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	_ = s.sess.AddQuestion(question, answer)
+}
+
+func (s *sessionStore) addTodos(items []session.TodoItem) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	_ = s.sess.AddTodos(items)
 }
 
 // history replays the persisted user/assistant turns as chat context.
