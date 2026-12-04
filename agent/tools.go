@@ -58,7 +58,12 @@ func approvalPolicy() approval.Policy {
 // wrapper is transparent outside interactive sessions, where no host is
 // attached to the context.
 func wrapApprovals(configured []tool.BaseTool) ([]tool.BaseTool, error) {
-	policy := approvalPolicy()
+	return wrapApprovalsWithPolicy(configured, approvalPolicy())
+}
+
+// wrapApprovalsWithPolicy applies an explicit policy, used by session-level
+// overrides such as the ACP approval-mode selector.
+func wrapApprovalsWithPolicy(configured []tool.BaseTool, policy approval.Policy) ([]tool.BaseTool, error) {
 	for i, tl := range configured {
 		invokable, ok := tl.(tool.InvokableTool)
 		if !ok {

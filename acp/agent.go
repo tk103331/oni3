@@ -50,8 +50,9 @@ type acpSession struct {
 
 	// agent and model overrides use session/set_config_option; skill selection
 	// uses the /skill:{skillName} slash command.
-	modelOverride string
-	skillOverride string
+	modelOverride    string
+	skillOverride    string
+	approvalOverride string
 
 	running        bool
 	toolSeq        int
