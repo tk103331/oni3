@@ -87,10 +87,13 @@ func TestBuildMessagesWithHistory(t *testing.T) {
 }
 
 func TestWithActiveModelCarriesTheRunModel(t *testing.T) {
-	r := &ReactAgent{config: &config.Agent{Model: "ds"}}
+	r := &ReactAgent{config: &config.Agent{Model: "ds"}, approvalMode: "all"}
 	ctx := r.withActiveModel(context.Background())
 	if got := tools.ActiveModel(ctx); got != "ds" {
 		t.Fatalf("active model = %q, want ds", got)
+	}
+	if got := tools.ActiveApproval(ctx); got != "all" {
+		t.Fatalf("active approval = %q, want all", got)
 	}
 }
 

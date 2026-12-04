@@ -71,6 +71,23 @@ func ActiveModel(ctx context.Context) string {
 	return model
 }
 
+type activeApprovalKey struct{}
+
+// WithActiveApproval records the approval mode the current run uses, so
+// nested agents (the subagent tool) keep the session's policy.
+func WithActiveApproval(ctx context.Context, mode string) context.Context {
+	if mode == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, activeApprovalKey{}, mode)
+}
+
+// ActiveApproval returns the approval mode recorded by WithActiveApproval.
+func ActiveApproval(ctx context.Context) string {
+	mode, _ := ctx.Value(activeApprovalKey{}).(string)
+	return mode
+}
+
 type activeToolsKey struct{}
 
 // WithActiveTools records the tool names the current run has, so a subagent

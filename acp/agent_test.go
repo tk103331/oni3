@@ -184,12 +184,20 @@ func TestSessionConfigOptions(t *testing.T) {
 	if len(wantApprovals) != 0 {
 		t.Fatalf("missing approval options: %v", wantApprovals)
 	}
-	sess.approvalOverride = approval.ModeAll
-	options = s.sessionConfigOptions(sess)
-	if options[2].Select.CurrentValue != acp.SessionConfigValueId(approval.ModeAll) {
-		t.Fatalf("current approval = %q, want all", options[2].Select.CurrentValue)
+	s.sessions["sess-1"] = sess
+	resp, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionApproval),
+			Value:     acp.SessionConfigValueId(approval.ModeAll),
+		},
+	})
+	if err != nil {
+		t.Fatalf("approval switch failed: %v", err)
 	}
-	sess.approvalOverride = ""
+	if resp.ConfigOptions[2].Select.CurrentValue != acp.SessionConfigValueId(approval.ModeAll) {
+		t.Fatalf("current approval = %q, want all", resp.ConfigOptions[2].Select.CurrentValue)
+	}
 
 	s.SetAgentOptionEnabled(false)
 	options = s.sessionConfigOptions(sess)

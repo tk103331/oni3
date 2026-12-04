@@ -60,6 +60,10 @@ func runSubagent(ctx context.Context, spec tools.SubagentSpec) (string, error) {
 	}
 
 	child := NewReactAgent(name, &childCfg)
+	// The parent's session-scoped approval policy (ACP selector) applies to
+	// the child too; without it nested tools would fall back to the global
+	// settings while still being approved by the same client.
+	child.approvalMode = tools.ActiveApproval(ctx)
 	if err := child.Init(); err != nil {
 		return "", err
 	}
