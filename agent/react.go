@@ -853,6 +853,7 @@ func (r *ReactAgent) withActiveModel(ctx context.Context) context.Context {
 		}
 	}
 	ctx = tools.WithActiveModel(ctx, name)
+	ctx = tools.WithActiveApproval(ctx, r.approvalMode)
 	return tools.WithActiveTools(ctx, r.config.Tools)
 }
 
