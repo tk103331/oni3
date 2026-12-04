@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/coder/acp-go-sdk"
+	acp2 "github.com/ironpark/acp-go/acp2"
 	"github.com/tk103331/oni3/agent"
 	"github.com/tk103331/oni3/config"
 	"github.com/tk103331/oni3/tools"
@@ -165,8 +166,23 @@ func TestSessionConfigOptions(t *testing.T) {
 	if approvalSel.CurrentValue != acp.SessionConfigValueId(approval.ModeDangerous) {
 		t.Fatalf("current approval = %q, want dangerous", approvalSel.CurrentValue)
 	}
-	if len(*approvalSel.Options.Ungrouped) != 3 {
-		t.Fatalf("approval options = %d, want 3", len(*approvalSel.Options.Ungrouped))
+	wantApprovals := map[acp.SessionConfigValueId]bool{
+		acp.SessionConfigValueId(approval.ModeOff):       true,
+		acp.SessionConfigValueId(approval.ModeDangerous): true,
+		acp.SessionConfigValueId(approval.ModeAll):       true,
+	}
+	gotApprovals := *approvalSel.Options.Ungrouped
+	if len(gotApprovals) != len(wantApprovals) {
+		t.Fatalf("approval options = %d, want %d", len(gotApprovals), len(wantApprovals))
+	}
+	for _, option := range gotApprovals {
+		if !wantApprovals[option.Value] {
+			t.Fatalf("unexpected approval option: %+v", option)
+		}
+		delete(wantApprovals, option.Value)
+	}
+	if len(wantApprovals) != 0 {
+		t.Fatalf("missing approval options: %v", wantApprovals)
 	}
 	sess.approvalOverride = approval.ModeAll
 	options = s.sessionConfigOptions(sess)
@@ -307,6 +323,69 @@ func TestSetSessionConfigOptionAgentSwitchDisabled(t *testing.T) {
 	}
 }
 
+func TestSetSessionConfigOptionApprovalSwitch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{Agents: map[string]config.Agent{"OniThree": {}}}
+	s := NewService("OniThree", cfg)
+	sess := &acpSession{agentName: "OniThree", store: newSessionStore("OniThree", "")}
+	s.sessions["sess-1"] = sess
+
+	resp, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionApproval),
+			Value:     acp.SessionConfigValueId(approval.ModeAll),
+		},
+	})
+	if err != nil {
+		t.Fatalf("approval switch failed: %v", err)
+	}
+	if sess.approvalOverride != approval.ModeAll || sess.store.approval() != approval.ModeAll {
+		t.Fatalf("approval switch not persisted: session=%q store=%q",
+			sess.approvalOverride, sess.store.approval())
+	}
+	if resp.ConfigOptions[2].Select.CurrentValue != acp.SessionConfigValueId(approval.ModeAll) {
+		t.Fatalf("response current approval = %q, want all", resp.ConfigOptions[2].Select.CurrentValue)
+	}
+
+	// A model switch keeps the approval override.
+	if _, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionAgent),
+			Value:     acp.SessionConfigValueId("OniThree"),
+		},
+	}); err != nil {
+		t.Fatalf("agent switch failed: %v", err)
+	}
+	if sess.store.approval() != approval.ModeAll {
+		t.Fatalf("agent switch cleared approval: %q", sess.store.approval())
+	}
+
+	// Unknown modes are rejected.
+	if _, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionApproval),
+			Value:     acp.SessionConfigValueId("yolo"),
+		},
+	}); err == nil {
+		t.Fatal("unknown approval mode should fail")
+	}
+
+	// A running turn cannot change the policy under itself.
+	sess.running = true
+	if _, err := s.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: "sess-1",
+			ConfigId:  acp.SessionConfigId(configOptionApproval),
+			Value:     acp.SessionConfigValueId(approval.ModeOff),
+		},
+	}); err == nil {
+		t.Fatal("approval switch during a running prompt should fail")
+	}
+}
+
 func TestSetSessionConfigOptionDoesNotExposeSkill(t *testing.T) {
 	cfg := &config.Config{
 		Agents: map[string]config.Agent{"OniThree": {}},
@@ -328,6 +407,82 @@ func TestSetSessionConfigOptionDoesNotExposeSkill(t *testing.T) {
 	}
 	if sess.skillOverride != "" {
 		t.Fatalf("skill config option changed override to %q", sess.skillOverride)
+	}
+}
+
+func TestV2ConfigOptionsIncludeApproval(t *testing.T) {
+	cfg := &config.Config{
+		Agents: map[string]config.Agent{"OniThree": {Model: "alpha"}},
+		Models: map[string]config.Model{"alpha": {Provider: "p", Model: "alpha"}},
+	}
+	options := v2ConfigOptions(cfg, true, "OniThree", "alpha", "")
+	if len(options) != 3 {
+		t.Fatalf("options = %d, want agent + model + approval", len(options))
+	}
+	selected, ok := options[2].As[acp2.SessionConfigOptionSelect]()
+	if !ok || selected.ConfigID != acp2.SessionConfigID(configOptionApproval) {
+		t.Fatalf("third option is not the approval selector: %+v", options[2])
+	}
+	if selected.CurrentValue != acp2.SessionConfigValueID(approval.ModeDangerous) {
+		t.Fatalf("current approval = %q, want dangerous", selected.CurrentValue)
+	}
+	values, err := selected.Options.As[[]acp2.SessionConfigSelectOption]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[acp2.SessionConfigValueID]bool{
+		acp2.SessionConfigValueID(approval.ModeOff):       true,
+		acp2.SessionConfigValueID(approval.ModeDangerous): true,
+		acp2.SessionConfigValueID(approval.ModeAll):       true,
+	}
+	if len(values) != len(want) {
+		t.Fatalf("approval options = %d, want %d", len(values), len(want))
+	}
+	for _, value := range values {
+		if !want[value.Value] {
+			t.Fatalf("unexpected approval option: %+v", value)
+		}
+		delete(want, value.Value)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing approval options: %v", want)
+	}
+}
+
+func TestV2SetApprovalMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{Agents: map[string]config.Agent{"OniThree": {}}}
+	svc := NewV2Service("OniThree", cfg, nil)
+	ctx := context.Background()
+	state := &v2Session{
+		agentName:   "OniThree",
+		store:       newSessionStore("OniThree", ""),
+		cfg:         cfg,
+		agentSelect: true,
+		keys:        make(map[string]acp2.MessageID),
+	}
+	if err := svc.SessionManager.Store().Set(ctx, acp2.SessionID("sess-1"), state); err != nil {
+		t.Fatal(err)
+	}
+	req := acp2.NewSetSessionConfigOptionRequest(acp2.SetSessionConfigOptionRequestID{
+		SessionID: "sess-1",
+		ConfigID:  acp2.SessionConfigID(configOptionApproval),
+		Value:     acp2.SessionConfigValueID(approval.ModeAll),
+	})
+	resp, err := svc.SetSessionConfigOption(ctx, &req)
+	if err != nil {
+		t.Fatalf("v2 approval switch failed: %v", err)
+	}
+	if state.approvalOverride != approval.ModeAll || state.store.approval() != approval.ModeAll {
+		t.Fatalf("v2 approval not persisted: session=%q store=%q",
+			state.approvalOverride, state.store.approval())
+	}
+	if len(resp.ConfigOptions) != 2 {
+		t.Fatalf("response options = %d, want model + approval", len(resp.ConfigOptions))
+	}
+	selected, ok := resp.ConfigOptions[1].As[acp2.SessionConfigOptionSelect]()
+	if !ok || selected.CurrentValue != acp2.SessionConfigValueID(approval.ModeAll) {
+		t.Fatalf("response current approval = %+v, want all", resp.ConfigOptions[1])
 	}
 }
 

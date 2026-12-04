@@ -113,6 +113,9 @@ func (s *Service) clearSession(session *acpSession) string {
 	session.history = nil
 	session.titled = false
 	session.store = newSessionStore(s.sessionAgentName(session), s.sessionModel(session), session.cwd)
+	if session.approvalOverride != "" {
+		session.store.setApproval(session.approvalOverride)
+	}
 	s.mu.Unlock()
 	return "已清空当前对话。"
 }
@@ -209,8 +212,8 @@ func (s *Service) statusText(session *acpSession) string {
 	if agentCfg, ok := s.cfg.Agents[s.sessionAgentName(session)]; ok && len(agentCfg.MCPServers) > 0 {
 		mcp = fmt.Sprintf("%d 个已启用", len(agentCfg.MCPServers))
 	}
-	return fmt.Sprintf("当前状态：\n  agent: %s\n  model: %s\n  skill: %s\n  MCP: %s\n  工作目录: %s",
-		s.sessionAgentName(session), s.sessionModel(session), skill, mcp, session.cwd)
+	return fmt.Sprintf("当前状态：\n  agent: %s\n  model: %s\n  skill: %s\n  approval: %s\n  MCP: %s\n  工作目录: %s",
+		s.sessionAgentName(session), s.sessionModel(session), skill, s.sessionApprovalMode(session), mcp, session.cwd)
 }
 
 // sessionModel is the model the session currently resolves to.

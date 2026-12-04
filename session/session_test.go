@@ -160,6 +160,33 @@ func TestConfigEventOverridesHeader(t *testing.T) {
 	}
 }
 
+func TestApprovalConfigPersists(t *testing.T) {
+	testHome(t)
+
+	s := New(KindAgent, "a", "m1", "")
+	if err := s.AddUser("q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetApproval("all"); err != nil {
+		t.Fatal(err)
+	}
+	// Later agent/model changes must keep the approval override.
+	if err := s.SetConfig("b", "m2", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Load(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Approval != "all" {
+		t.Fatalf("approval = %q, want all", loaded.Approval)
+	}
+	if loaded.Agent != "b" || loaded.Model != "m2" {
+		t.Fatalf("config event not applied: %+v", loaded)
+	}
+}
+
 func TestListAndFind(t *testing.T) {
 	testHome(t)
 

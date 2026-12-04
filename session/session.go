@@ -27,8 +27,8 @@ import (
 
 // Event types stored in a session file.
 const (
-	EventSession   = "session"   // header line: id, kind, agent, model, skill
-	EventConfig    = "config"    // later agent/model/skill change
+	EventSession   = "session"   // header line: id, kind, agent, model, skill, approval
+	EventConfig    = "config"    // later agent/model/skill/approval change
 	EventUser      = "user"      // user turn
 	EventAssistant = "assistant" // assistant turn
 	EventReasoning = "reasoning" // model thinking (may precede a tool call or answer)
@@ -73,6 +73,7 @@ type Event struct {
 	Agent          string     `json:"agent,omitempty"`
 	Model          string     `json:"model,omitempty"`
 	Skill          string     `json:"skill,omitempty"`
+	Approval       string     `json:"approval,omitempty"`
 	Cwd            string     `json:"cwd,omitempty"`
 	MessageID      string     `json:"messageId,omitempty"`
 	IdempotencyKey string     `json:"idempotencyKey,omitempty"`
@@ -93,14 +94,15 @@ type TodoItem struct {
 
 // Session is a persisted, append-only conversation.
 type Session struct {
-	ID      string
-	Kind    string
-	Agent   string
-	Model   string
-	Skill   string
-	Cwd     string
-	Created time.Time
-	Updated time.Time
+	ID       string
+	Kind     string
+	Agent    string
+	Model    string
+	Skill    string
+	Approval string
+	Cwd      string
+	Created  time.Time
+	Updated  time.Time
 
 	mu      sync.Mutex
 	events  []Event
@@ -192,9 +194,21 @@ func (s *Session) AddToolEnd(name, result string, failed bool) error {
 }
 
 // SetConfig records an agent/model/skill change. Replaying the file keeps the
-// values from the last config event.
+// values from the last config event; the approval override is preserved.
 func (s *Session) SetConfig(agent, model, skill string) error {
-	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill})
+	s.mu.Lock()
+	approval := s.Approval
+	s.mu.Unlock()
+	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Approval: approval})
+}
+
+// SetApproval records a runtime approval-mode change. The agent, model and
+// skill selections are preserved so replaying the file keeps them.
+func (s *Session) SetApproval(approvalMode string) error {
+	s.mu.Lock()
+	agent, model, skill := s.Agent, s.Model, s.Skill
+	s.mu.Unlock()
+	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Approval: approvalMode})
 }
 
 // SetCwd records the working directory associated with this conversation.
@@ -205,9 +219,9 @@ func (s *Session) SetCwd(cwd string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	agent, model, skill := s.Agent, s.Model, s.Skill
+	agent, model, skill, approval := s.Agent, s.Model, s.Skill, s.Approval
 	s.mu.Unlock()
-	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Cwd: cwd})
+	return s.Append(Event{Type: EventConfig, Agent: agent, Model: model, Skill: skill, Approval: approval, Cwd: cwd})
 }
 
 // Persist writes the session header even when the session has no events yet.
@@ -225,14 +239,15 @@ func (s *Session) Persist() error {
 		return nil
 	}
 	header := Event{
-		Type:  EventSession,
-		Time:  s.Created,
-		ID:    s.ID,
-		Kind:  s.Kind,
-		Agent: s.Agent,
-		Model: s.Model,
-		Skill: s.Skill,
-		Cwd:   s.Cwd,
+		Type:     EventSession,
+		Time:     s.Created,
+		ID:       s.ID,
+		Kind:     s.Kind,
+		Agent:    s.Agent,
+		Model:    s.Model,
+		Skill:    s.Skill,
+		Approval: s.Approval,
+		Cwd:      s.Cwd,
 	}
 	line, err := json.Marshal(header)
 	if err != nil {
@@ -297,14 +312,15 @@ func (s *Session) Append(ev Event) error {
 	var buf []byte
 	if !s.started {
 		header := Event{
-			Type:  EventSession,
-			Time:  s.Created,
-			ID:    s.ID,
-			Kind:  s.Kind,
-			Agent: s.Agent,
-			Model: s.Model,
-			Skill: s.Skill,
-			Cwd:   s.Cwd,
+			Type:     EventSession,
+			Time:     s.Created,
+			ID:       s.ID,
+			Kind:     s.Kind,
+			Agent:    s.Agent,
+			Model:    s.Model,
+			Skill:    s.Skill,
+			Approval: s.Approval,
+			Cwd:      s.Cwd,
 		}
 		line, err := json.Marshal(header)
 		if err != nil {
@@ -343,6 +359,7 @@ func (s *Session) Append(ev Event) error {
 		s.Agent = ev.Agent
 		s.Model = ev.Model
 		s.Skill = ev.Skill
+		s.Approval = ev.Approval
 		if ev.Cwd != "" {
 			s.Cwd = ev.Cwd
 		}
@@ -428,6 +445,7 @@ func Load(id string) (*Session, error) {
 			s.Agent = ev.Agent
 			s.Model = ev.Model
 			s.Skill = ev.Skill
+			s.Approval = ev.Approval
 			s.Cwd = ev.Cwd
 			s.Created = ev.Time
 		}
@@ -435,6 +453,7 @@ func Load(id string) (*Session, error) {
 			s.Agent = ev.Agent
 			s.Model = ev.Model
 			s.Skill = ev.Skill
+			s.Approval = ev.Approval
 			if ev.Cwd != "" {
 				s.Cwd = ev.Cwd
 			}

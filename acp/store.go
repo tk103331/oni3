@@ -58,6 +58,15 @@ func (s *sessionStore) agent() string {
 	return s.sess.Agent
 }
 
+// approval returns the session-scoped approval mode, or "" when the session
+// follows the configured default.
+func (s *sessionStore) approval() string {
+	if s == nil || s.sess == nil {
+		return ""
+	}
+	return s.sess.Approval
+}
+
 func (s *sessionStore) cwd() string {
 	if s == nil || s.sess == nil {
 		return ""
@@ -103,6 +112,14 @@ func (s *sessionStore) setSkill(skill string) {
 		return
 	}
 	_ = s.sess.SetConfig(s.sess.Agent, s.sess.Model, skill)
+}
+
+// setApproval records a runtime approval-mode switch.
+func (s *sessionStore) setApproval(mode string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	_ = s.sess.SetApproval(mode)
 }
 
 // addUser/addAssistant persist one completed turn pair. Errors are logged by

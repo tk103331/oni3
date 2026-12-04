@@ -45,11 +45,7 @@ func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigO
 	}
 	currentModel := s.sessionModel(session)
 
-	approvalValues := acp.SessionConfigSelectOptionsUngrouped{
-		{Name: "关闭审批", Value: acp.SessionConfigValueId(approval.ModeOff)},
-		{Name: "危险操作时审批", Value: acp.SessionConfigValueId(approval.ModeDangerous)},
-		{Name: "所有工具调用均审批", Value: acp.SessionConfigValueId(approval.ModeAll)},
-	}
+	approvalValues := approvalSelectOptions()
 	options := make([]acp.SessionConfigOption, 0, 3)
 	if s.agentOptionEnabled {
 		options = append(options, acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
@@ -75,7 +71,40 @@ func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigO
 	return options
 }
 
-// SetSessionConfigOption applies a session agent or model switch.
+// validApprovalMode reports whether mode is one of the selectable policies.
+func validApprovalMode(mode string) bool {
+	switch mode {
+	case approval.ModeOff, approval.ModeDangerous, approval.ModeAll:
+		return true
+	default:
+		return false
+	}
+}
+
+// approvalSelectOptions lists the approval choices exposed to ACP clients.
+func approvalSelectOptions() acp.SessionConfigSelectOptionsUngrouped {
+	return acp.SessionConfigSelectOptionsUngrouped{
+		{Name: "关闭审批", Value: acp.SessionConfigValueId(approval.ModeOff)},
+		{Name: "危险操作时审批", Value: acp.SessionConfigValueId(approval.ModeDangerous)},
+		{Name: "所有工具调用均审批", Value: acp.SessionConfigValueId(approval.ModeAll)},
+	}
+}
+
+// approvalModeOrDefault resolves a session override against settings.approval.
+func approvalModeOrDefault(cfg *config.Config, override string) string {
+	if validApprovalMode(override) {
+		return override
+	}
+	mode := ""
+	if cfg != nil && cfg.Settings.Approval != nil {
+		mode = cfg.Settings.Approval.Mode
+	}
+	return (approval.Policy{Mode: mode}).ModeOrDefault()
+}
+
+// SetSessionConfigOption applies a session agent, model or approval switch.
+// Updates are serialized per session and rejected while a prompt is running so
+// the active turn and the reported option state cannot diverge.
 func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
 	var configID, value, sid string
 	switch {
@@ -102,69 +131,87 @@ func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSess
 			"error": fmt.Sprintf("unknown session: %s", sid),
 		})
 	}
-	s.mu.Unlock()
+	session.updateMu.Lock()
+	defer session.updateMu.Unlock()
+	if session.running {
+		s.mu.Unlock()
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
+			"error": "cannot change session configuration while a prompt is running",
+		})
+	}
+
+	agentName, model, skill := s.sessionAgentName(session), session.modelOverride, session.skillOverride
+	approvalMode := session.approvalOverride
+	var persist func()
 
 	switch configID {
 	case configOptionAgent:
 		if !s.agentOptionEnabled {
+			s.mu.Unlock()
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 				"error": "agent selection is disabled when --agent is specified",
 			})
 		}
 		if _, exists := s.cfg.Agents[value]; !exists {
+			s.mu.Unlock()
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 				"error": fmt.Sprintf("Agent 不存在: %s", value),
 			})
 		}
-		if err := s.rebuildSessionAgent(session, value, session.modelOverride, session.skillOverride); err != nil {
-			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch agent failed: %w", err)
-		}
-		session.agentName = value
-		session.store.setAgent(value, s.sessionModel(session))
-		logger.Info("ACP", fmt.Sprintf("agent switched: session=%s agent=%s", sid, value))
+		agentName = value
+		persist = func() { session.store.setAgent(agentName, model) }
 	case configOptionModel:
 		if _, exists := s.cfg.Models[value]; !exists {
+			s.mu.Unlock()
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 				"error": fmt.Sprintf("模型不存在: %s", value),
 			})
 		}
-		if err := s.rebuildSessionAgent(session, s.sessionAgentName(session), value, session.skillOverride); err != nil {
-			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch model failed: %w", err)
-		}
-		session.modelOverride = value
-		session.store.setModel(value)
-		logger.Info("ACP", fmt.Sprintf("model switched: session=%s model=%s", sid, value))
+		model = value
+		persist = func() { session.store.setModel(model) }
 	case configOptionApproval:
-		switch value {
-		case approval.ModeOff, approval.ModeDangerous, approval.ModeAll:
-		default:
-			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown approval mode: %s", value)})
+		if !validApprovalMode(value) {
+			s.mu.Unlock()
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
+				"error": fmt.Sprintf("unknown approval mode: %s", value),
+			})
 		}
-		if err := s.rebuildSessionAgentWithApproval(session, s.sessionAgentName(session), session.modelOverride, session.skillOverride, value); err != nil {
-			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch approval mode failed: %w", err)
-		}
-		session.approvalOverride = value
-		logger.Info("ACP", fmt.Sprintf("approval mode switched: session=%s mode=%s", sid, value))
+		approvalMode = value
+		persist = func() { session.store.setApproval(approvalMode) }
 	default:
+		s.mu.Unlock()
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 			"error": fmt.Sprintf("unknown config option: %s", configID),
 		})
 	}
 
-	// Acknowledge with the full option state so the client UI stays in sync.
-	s.mu.Lock()
+	// Rebuild under s.mu so a prompt cannot start between the running check
+	// and the agent swap.
+	if err := s.rebuildSessionAgentLocked(session, agentName, model, skill, approvalMode); err != nil {
+		s.mu.Unlock()
+		return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch %s failed: %w", configID, err)
+	}
+	session.agentName, session.modelOverride, session.approvalOverride = agentName, model, approvalMode
 	out := s.sessionConfigOptions(session)
 	s.mu.Unlock()
+
+	// Persist outside the lock; updateMu keeps writes ordered per session.
+	persist()
+	logger.Info("ACP", fmt.Sprintf("config option switched: session=%s option=%s value=%s", sid, configID, value))
 	return acp.SetSessionConfigOptionResponse{ConfigOptions: out}, nil
 }
 
 // rebuildSessionAgent recreates the eino agent with the given overrides.
 // It swaps the agent only on success, so a failed rebuild keeps the old one.
 func (s *Service) rebuildSessionAgent(session *acpSession, agentName, model, skill string) error {
-	return s.rebuildSessionAgentWithApproval(session, agentName, model, skill, session.approvalOverride)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rebuildSessionAgentLocked(session, agentName, model, skill, session.approvalOverride)
 }
 
-func (s *Service) rebuildSessionAgentWithApproval(session *acpSession, agentName, model, skill, approvalMode string) error {
+// rebuildSessionAgentLocked is the same as rebuildSessionAgent but expects
+// s.mu to be held, keeping the running check and the agent swap atomic.
+func (s *Service) rebuildSessionAgentLocked(session *acpSession, agentName, model, skill, approvalMode string) error {
 	factory := agent.NewFactory(s.cfg)
 	if model != "" {
 		factory = factory.WithModel(model)
@@ -179,21 +226,16 @@ func (s *Service) rebuildSessionAgentWithApproval(session *acpSession, agentName
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
 	session.agent = newAgent
-	s.mu.Unlock()
 	return nil
 }
 
 func (s *Service) sessionApprovalMode(session *acpSession) string {
-	if session != nil && session.approvalOverride != "" {
-		return session.approvalOverride
+	override := ""
+	if session != nil {
+		override = session.approvalOverride
 	}
-	mode := ""
-	if s.cfg != nil && s.cfg.Settings.Approval != nil {
-		mode = s.cfg.Settings.Approval.Mode
-	}
-	return (approval.Policy{Mode: mode}).ModeOrDefault()
+	return approvalModeOrDefault(s.cfg, override)
 }
 
 func (s *Service) sessionAgentName(session *acpSession) string {

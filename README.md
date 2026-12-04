@@ -292,7 +292,7 @@ Supported ACP surface:
 - Session management: `session/list`, `session/load`, `session/resume` and `session/close`. ACP conversations persist to the same `~/.oni3/sessions/*.jsonl` store as the TUI, so text, reasoning and tool calls survive restarts and can be resumed from either side.
 - Streaming `session/update` notifications: `agent_message_chunk`, `tool_call`, `tool_call_update`, `plan`, `available_commands_update` and `config_option_update`
 - Slash commands advertised to the client: `/clear`, `/model`, `/tools` and `/status`, plus `/skill` when skills are configured. Prompts starting with `/` are answered directly instead of being sent to the model.
-- Agent, model and approval-mode selectors through `session/set_config_option`; live changes are pushed back with `config_option_update` and persisted with the session.
+- Agent, model and approval-mode selectors through `session/set_config_option`; the approval selector offers `off`, `dangerous` and `all`, live changes are pushed back with `config_option_update`, and the choice is persisted with the session.
 - `ask_user` bridged to `session/request_permission`, `todo_list` to ACP plan entries, and dangerous tool calls to the client's permission UI
 - Stop reasons: `end_turn` and `cancelled`
 - Tools from `config.yml` (built-in tools and MCP servers) are exposed as ACP tool calls with status (`pending`/`in_progress`/`completed`/`failed`) and kind (`search`, `execute`, `fetch`, ...)
