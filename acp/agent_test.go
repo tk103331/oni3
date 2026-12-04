@@ -9,6 +9,7 @@ import (
 	"github.com/tk103331/oni3/agent"
 	"github.com/tk103331/oni3/config"
 	"github.com/tk103331/oni3/tools"
+	"github.com/tk103331/oni3/tools/approval"
 )
 
 func TestPlanStatusMapping(t *testing.T) {
@@ -128,8 +129,8 @@ func TestSessionConfigOptions(t *testing.T) {
 	s := NewService("OniThree", cfg)
 	sess := &acpSession{}
 	options := s.sessionConfigOptions(sess)
-	if len(options) != 2 {
-		t.Fatalf("options = %d, want agent + model selectors", len(options))
+	if len(options) != 3 {
+		t.Fatalf("options = %d, want agent + model + approval selectors", len(options))
 	}
 	agentSel := options[0].Select
 	if agentSel == nil || agentSel.Id != acp.SessionConfigId(configOptionAgent) {
@@ -156,9 +157,27 @@ func TestSessionConfigOptions(t *testing.T) {
 		t.Fatalf("current model = %q, want beta", options[1].Select.CurrentValue)
 	}
 
+	// The approval selector defaults to dangerous and offers three modes.
+	approvalSel := options[2].Select
+	if approvalSel == nil || approvalSel.Id != acp.SessionConfigId(configOptionApproval) {
+		t.Fatalf("third option is not the approval selector: %+v", options[2])
+	}
+	if approvalSel.CurrentValue != acp.SessionConfigValueId(approval.ModeDangerous) {
+		t.Fatalf("current approval = %q, want dangerous", approvalSel.CurrentValue)
+	}
+	if len(*approvalSel.Options.Ungrouped) != 3 {
+		t.Fatalf("approval options = %d, want 3", len(*approvalSel.Options.Ungrouped))
+	}
+	sess.approvalOverride = approval.ModeAll
+	options = s.sessionConfigOptions(sess)
+	if options[2].Select.CurrentValue != acp.SessionConfigValueId(approval.ModeAll) {
+		t.Fatalf("current approval = %q, want all", options[2].Select.CurrentValue)
+	}
+	sess.approvalOverride = ""
+
 	s.SetAgentOptionEnabled(false)
 	options = s.sessionConfigOptions(sess)
-	if len(options) != 1 || options[0].Select.Id != acp.SessionConfigId(configOptionModel) {
+	if len(options) != 2 || options[0].Select.Id != acp.SessionConfigId(configOptionModel) {
 		t.Fatalf("agent selector should be hidden when disabled: %+v", options)
 	}
 }
@@ -188,8 +207,8 @@ func TestSetSessionConfigOptionModelSwitch(t *testing.T) {
 	if sess.modelOverride != "beta" {
 		t.Fatalf("override = %q, want beta", sess.modelOverride)
 	}
-	if len(resp.ConfigOptions) != 2 {
-		t.Fatalf("response options = %d, want agent + model selectors", len(resp.ConfigOptions))
+	if len(resp.ConfigOptions) != 3 {
+		t.Fatalf("response options = %d, want agent + model + approval selectors", len(resp.ConfigOptions))
 	}
 	if resp.ConfigOptions[1].Select.CurrentValue != acp.SessionConfigValueId("beta") {
 		t.Fatalf("response current model = %q, want beta", resp.ConfigOptions[1].Select.CurrentValue)
@@ -362,8 +381,8 @@ func TestResumeSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resume failed: %v", err)
 	}
-	if len(resp.ConfigOptions) != 2 {
-		t.Fatalf("resume response options = %d, want agent + model selectors", len(resp.ConfigOptions))
+	if len(resp.ConfigOptions) != 3 {
+		t.Fatalf("resume response options = %d, want agent + model + approval selectors", len(resp.ConfigOptions))
 	}
 	// The resumed session lives under a fresh ACP id and keeps the history.
 	var resumed *acpSession

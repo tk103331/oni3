@@ -9,13 +9,15 @@ import (
 	"github.com/tk103331/oni3/agent"
 	"github.com/tk103331/oni3/config"
 	"github.com/tk103331/oni3/logger"
+	"github.com/tk103331/oni3/tools/approval"
 )
 
 // Session config options exposed to ACP clients. Skill selection is handled
 // by the /skill:{skillName} slash commands.
 const (
-	configOptionAgent = "agent"
-	configOptionModel = "model"
+	configOptionAgent    = "agent"
+	configOptionModel    = "model"
+	configOptionApproval = "approval"
 )
 
 const optionOff = "off"
@@ -43,7 +45,12 @@ func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigO
 	}
 	currentModel := s.sessionModel(session)
 
-	options := make([]acp.SessionConfigOption, 0, 2)
+	approvalValues := acp.SessionConfigSelectOptionsUngrouped{
+		{Name: "关闭审批", Value: acp.SessionConfigValueId(approval.ModeOff)},
+		{Name: "危险操作时审批", Value: acp.SessionConfigValueId(approval.ModeDangerous)},
+		{Name: "所有工具调用均审批", Value: acp.SessionConfigValueId(approval.ModeAll)},
+	}
+	options := make([]acp.SessionConfigOption, 0, 3)
 	if s.agentOptionEnabled {
 		options = append(options, acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
 			Type:         "select",
@@ -59,6 +66,11 @@ func (s *Service) sessionConfigOptions(session *acpSession) []acp.SessionConfigO
 		Name:         "模型",
 		CurrentValue: acp.SessionConfigValueId(currentModel),
 		Options:      acp.SessionConfigSelectOptions{Ungrouped: &modelOptions},
+	}})
+	options = append(options, acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
+		Type: "select", Id: acp.SessionConfigId(configOptionApproval), Name: "审批模式",
+		CurrentValue: acp.SessionConfigValueId(s.sessionApprovalMode(session)),
+		Options:      acp.SessionConfigSelectOptions{Ungrouped: &approvalValues},
 	}})
 	return options
 }
@@ -122,6 +134,17 @@ func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSess
 		session.modelOverride = value
 		session.store.setModel(value)
 		logger.Info("ACP", fmt.Sprintf("model switched: session=%s model=%s", sid, value))
+	case configOptionApproval:
+		switch value {
+		case approval.ModeOff, approval.ModeDangerous, approval.ModeAll:
+		default:
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown approval mode: %s", value)})
+		}
+		if err := s.rebuildSessionAgentWithApproval(session, s.sessionAgentName(session), session.modelOverride, session.skillOverride, value); err != nil {
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("switch approval mode failed: %w", err)
+		}
+		session.approvalOverride = value
+		logger.Info("ACP", fmt.Sprintf("approval mode switched: session=%s mode=%s", sid, value))
 	default:
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{
 			"error": fmt.Sprintf("unknown config option: %s", configID),
@@ -138,12 +161,19 @@ func (s *Service) SetSessionConfigOption(ctx context.Context, params acp.SetSess
 // rebuildSessionAgent recreates the eino agent with the given overrides.
 // It swaps the agent only on success, so a failed rebuild keeps the old one.
 func (s *Service) rebuildSessionAgent(session *acpSession, agentName, model, skill string) error {
+	return s.rebuildSessionAgentWithApproval(session, agentName, model, skill, session.approvalOverride)
+}
+
+func (s *Service) rebuildSessionAgentWithApproval(session *acpSession, agentName, model, skill, approvalMode string) error {
 	factory := agent.NewFactory(s.cfg)
 	if model != "" {
 		factory = factory.WithModel(model)
 	}
 	if skill != "" {
 		factory = factory.WithSkill(skill)
+	}
+	if approvalMode != "" {
+		factory = factory.WithApprovalMode(approvalMode)
 	}
 	newAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
@@ -153,6 +183,17 @@ func (s *Service) rebuildSessionAgent(session *acpSession, agentName, model, ski
 	session.agent = newAgent
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *Service) sessionApprovalMode(session *acpSession) string {
+	if session != nil && session.approvalOverride != "" {
+		return session.approvalOverride
+	}
+	mode := ""
+	if s.cfg != nil && s.cfg.Settings.Approval != nil {
+		mode = s.cfg.Settings.Approval.Mode
+	}
+	return (approval.Policy{Mode: mode}).ModeOrDefault()
 }
 
 func (s *Service) sessionAgentName(session *acpSession) string {

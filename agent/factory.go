@@ -14,6 +14,8 @@ type Factory struct {
 	modelOverride string
 	// skill extends the created agent's system prompt and tool list.
 	skill string
+	// approvalMode overrides the configured approval policy (ACP sessions).
+	approvalMode string
 }
 
 // NewFactory creates a new Factory
@@ -31,6 +33,12 @@ func (f *Factory) WithModel(model string) *Factory {
 // WithSkill activates a configured skill for created agents.
 func (f *Factory) WithSkill(skill string) *Factory {
 	f.skill = skill
+	return f
+}
+
+// WithApprovalMode overrides the approval policy for agents created by this factory.
+func (f *Factory) WithApprovalMode(mode string) *Factory {
+	f.approvalMode = mode
 	return f
 }
 
@@ -53,5 +61,8 @@ func (f *Factory) CreateAgent(name string) (Agent, error) {
 
 	// Create ReactAgent
 	agent := NewReactAgent(name, &agentCfg)
+	if f.approvalMode != "" {
+		agent.approvalMode = f.approvalMode
+	}
 	return agent, nil
 }

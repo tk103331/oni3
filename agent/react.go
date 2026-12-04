@@ -26,10 +26,11 @@ import (
 
 // ReactAgent implements Agent using React pattern from cloudwego/eino library
 type ReactAgent struct {
-	config    *config.Agent
-	agent     *react.Agent
-	ctx       context.Context
-	agentName string
+	config       *config.Agent
+	agent        *react.Agent
+	ctx          context.Context
+	agentName    string
+	approvalMode string
 }
 
 // formatArguments formats tool arguments for better readability
@@ -948,8 +949,13 @@ func (r *ReactAgent) createToolsConfig() (compose.ToolsNodeConfig, error) {
 		return toolsConfig, err
 	}
 
-	// Wrap every tool (built-in and MCP) with the approval policy.
-	wrapped, err := wrapApprovals(toolsConfig.Tools)
+	// Wrap every tool (built-in and MCP) with the approval policy. A session
+	// override (ACP approval selector) replaces only the mode.
+	policy := approvalPolicy()
+	if r.approvalMode != "" {
+		policy.Mode = r.approvalMode
+	}
+	wrapped, err := wrapApprovalsWithPolicy(toolsConfig.Tools, policy)
 	if err != nil {
 		return toolsConfig, err
 	}
