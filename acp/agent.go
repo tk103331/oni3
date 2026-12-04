@@ -54,6 +54,9 @@ type acpSession struct {
 	skillOverride    string
 	approvalOverride string
 
+	// updateMu serializes session/set_config_option updates for this session.
+	updateMu sync.Mutex
+
 	running        bool
 	toolSeq        int
 	lastStartKey   string // consecutive duplicate start events dedupe key
@@ -341,9 +344,10 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 	}
 	store.setCwd(params.Cwd)
 
-	// A model recorded in the persisted conversation (a runtime switch)
-	// carries over instead of the configured default.
+	// A model or approval mode recorded in the persisted conversation (a
+	// runtime switch) carries over instead of the configured default.
 	modelOverride := store.model()
+	approvalOverride := store.approval()
 	agentName := store.agent()
 	if _, exists := s.cfg.Agents[agentName]; !exists {
 		agentName = s.agentName
@@ -351,6 +355,9 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 	factory := agent.NewFactory(s.cfg)
 	if modelOverride != "" {
 		factory = factory.WithModel(modelOverride)
+	}
+	if approvalOverride != "" {
+		factory = factory.WithApprovalMode(approvalOverride)
 	}
 	einoAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
@@ -360,14 +367,15 @@ func (s *Service) LoadSession(ctx context.Context, params acp.LoadSessionRequest
 	history := store.history()
 	s.mu.Lock()
 	loaded := &acpSession{
-		id:            string(params.SessionId),
-		cwd:           params.Cwd,
-		agentName:     agentName,
-		agent:         einoAgent,
-		history:       append([]*schema.Message(nil), history...),
-		store:         store,
-		titled:        true,
-		modelOverride: modelOverride,
+		id:               string(params.SessionId),
+		cwd:              params.Cwd,
+		agentName:        agentName,
+		agent:            einoAgent,
+		history:          append([]*schema.Message(nil), history...),
+		store:            store,
+		titled:           true,
+		modelOverride:    modelOverride,
+		approvalOverride: approvalOverride,
 	}
 	s.sessions[string(params.SessionId)] = loaded
 	options := s.sessionConfigOptions(loaded)
@@ -498,10 +506,13 @@ func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionReq
 		store:     store,
 		titled:    true,
 	}
-	// A model recorded in the persisted conversation (a runtime /model or
-	// config-option switch) carries over instead of the configured default.
+	// A model or approval mode recorded in the persisted conversation (a
+	// runtime switch) carries over instead of the configured default.
 	if model := store.model(); model != "" {
 		loaded.modelOverride = model
+	}
+	if mode := store.approval(); mode != "" {
+		loaded.approvalOverride = mode
 	}
 	s.sessions[sid] = loaded
 	options := s.sessionConfigOptions(loaded)
@@ -510,6 +521,9 @@ func (s *Service) ResumeSession(ctx context.Context, params acp.ResumeSessionReq
 	factory := agent.NewFactory(s.cfg)
 	if loaded.modelOverride != "" {
 		factory = factory.WithModel(loaded.modelOverride)
+	}
+	if loaded.approvalOverride != "" {
+		factory = factory.WithApprovalMode(loaded.approvalOverride)
 	}
 	einoAgent, err := factory.CreateAgent(loaded.agentName)
 	if err != nil {

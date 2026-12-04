@@ -289,7 +289,7 @@ Zed 配置示例（`settings.json`）：
 - 会话管理：`session/list`、`session/load`、`session/resume`、`session/close`。ACP 会话与 TUI 共用 `~/.oni3/sessions/*.jsonl`，文本、思考和工具调用都会持久化，重启后仍可从任意一侧恢复。
 - 流式 `session/update` 通知：`agent_message_chunk`、`tool_call`、`tool_call_update`、`plan`、`available_commands_update`、`config_option_update`
 - 向客户端公布的斜杠命令：`/clear`、`/model`、`/tools`、`/status`；配置了 skill 时还会公布 `/skill`。以 `/` 开头的 prompt 会直接应答，不发送给模型。
-- 通过 `session/set_config_option` 切换 Agent、模型与审批模式（`off`、`dangerous`、`all`）；变更通过 `config_option_update` 推送并随会话持久化。
+- 通过 `session/set_config_option` 切换 Agent、模型与审批模式（`off`、`dangerous`、`all`）；审批模式会随会话持久化，变更通过 `config_option_update` 推送。
 - `ask_user` 桥接为 `session/request_permission`，`todo_list` 桥接为 ACP plan 条目，危险工具调用交由客户端权限界面确认
 - 停止原因：`end_turn` 与 `cancelled`
 - `config.yml` 中配置的工具（内置工具与 MCP 服务）会以 ACP 工具调用形式暴露，带状态（`pending`/`in_progress`/`completed`/`failed`）与类型（`search`、`execute`、`fetch` 等）

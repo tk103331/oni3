@@ -22,6 +22,7 @@ import (
 	"github.com/tk103331/oni3/mcp"
 	"github.com/tk103331/oni3/models"
 	"github.com/tk103331/oni3/tools"
+	"github.com/tk103331/oni3/tools/approval"
 )
 
 // ReactAgent implements Agent using React pattern from cloudwego/eino library
@@ -950,10 +951,14 @@ func (r *ReactAgent) createToolsConfig() (compose.ToolsNodeConfig, error) {
 	}
 
 	// Wrap every tool (built-in and MCP) with the approval policy. A session
-	// override (ACP approval selector) replaces only the mode.
+	// override (ACP approval selector) replaces the mode; selecting "all"
+	// must prompt even for tools exempted by settings.approval.allow.
 	policy := approvalPolicy()
 	if r.approvalMode != "" {
 		policy.Mode = r.approvalMode
+		if r.approvalMode == approval.ModeAll {
+			policy.Allow = nil
+		}
 	}
 	wrapped, err := wrapApprovalsWithPolicy(toolsConfig.Tools, policy)
 	if err != nil {

@@ -32,18 +32,19 @@ type V2Service struct {
 }
 
 type v2Session struct {
-	cwd             acp2.AbsolutePath
-	store           *sessionStore
-	agent           agent.Agent
-	agentName       string
-	modelOverride   string
-	modelIsOverride bool
-	skillOverride   string
-	title           *string
-	updatedAt       *string
-	cfg             *config.Config
-	agentSelect     bool
-	commands        []acp2.AvailableCommand
+	cwd              acp2.AbsolutePath
+	store            *sessionStore
+	agent            agent.Agent
+	agentName        string
+	modelOverride    string
+	modelIsOverride  bool
+	skillOverride    string
+	approvalOverride string
+	title            *string
+	updatedAt        *string
+	cfg              *config.Config
+	agentSelect      bool
+	commands         []acp2.AvailableCommand
 
 	mu       sync.Mutex
 	pending  []v2Prompt
@@ -87,7 +88,7 @@ func (s *v2Session) SessionInfo() acp2.SessionInfo {
 }
 
 func (s *v2Session) SessionConfigOptions() []acp2.SessionConfigOption {
-	return v2ConfigOptions(s.cfg, s.agentSelect, s.agentName, s.modelOverride)
+	return v2ConfigOptions(s.cfg, s.agentSelect, s.agentName, s.modelOverride, s.approvalOverride)
 }
 
 func (s *v2Session) AvailableCommands() []acp2.AvailableCommand {
@@ -103,14 +104,20 @@ func NewV2Service(agentName string, cfg *config.Config, client acp2.Client) *V2S
 			if err := validateSessionRoots(params.AdditionalDirectories, params.MCPServers); err != nil {
 				return "", nil, err
 			}
-			selectedAgent, model, modelIsOverride, configErr := v2InitialConfig(cfg, agentName, s.agentOptionEnabled, params.ConfigOptions)
+			selectedAgent, model, modelIsOverride, approvalMode, configErr := v2InitialConfig(cfg, agentName, s.agentOptionEnabled, params.ConfigOptions)
 			if configErr != nil {
 				return "", nil, configErr
 			}
 			store := newSessionStore(selectedAgent, model, string(params.Cwd))
+			if approvalMode != "" {
+				store.setApproval(approvalMode)
+			}
 			factory := agent.NewFactory(cfg)
 			if model != "" {
 				factory = factory.WithModel(model)
+			}
+			if approvalMode != "" {
+				factory = factory.WithApprovalMode(approvalMode)
 			}
 			einoAgent, err := factory.CreateAgent(selectedAgent)
 			if err != nil {
@@ -119,7 +126,7 @@ func NewV2Service(agentName string, cfg *config.Config, client acp2.Client) *V2S
 			if err := store.persist(); err != nil {
 				return "", nil, fmt.Errorf("persist new session: %w", err)
 			}
-			state := &v2Session{cwd: params.Cwd, store: store, agent: einoAgent, agentName: selectedAgent, modelOverride: model, modelIsOverride: modelIsOverride, keys: make(map[string]acp2.MessageID), cfg: cfg, agentSelect: s.agentOptionEnabled, commands: v2AvailableCommands(cfg, s.clientSkillCommands)}
+			state := &v2Session{cwd: params.Cwd, store: store, agent: einoAgent, agentName: selectedAgent, modelOverride: model, modelIsOverride: modelIsOverride, approvalOverride: approvalMode, keys: make(map[string]acp2.MessageID), cfg: cfg, agentSelect: s.agentOptionEnabled, commands: v2AvailableCommands(cfg, s.clientSkillCommands)}
 			return acp2.SessionID(store.id()), state, nil
 		},
 		acp2.WithAutoSave(func(id acp2.SessionID, err error) {
@@ -179,9 +186,11 @@ func (s *V2Service) restoreListedSessions() {
 			name = s.name
 		}
 		model := store.model()
+		approvalMode := store.approval()
 		state := &v2Session{
 			cwd: acp2.AbsolutePath(store.cwd()), store: store, agentName: name,
-			modelOverride: model, modelIsOverride: model != cfgModel(s.cfg, name), skillOverride: store.sess.Skill, cfg: s.cfg,
+			modelOverride: model, modelIsOverride: model != cfgModel(s.cfg, name), skillOverride: store.sess.Skill,
+			approvalOverride: approvalMode, cfg: s.cfg,
 			agentSelect: s.agentOptionEnabled, commands: v2AvailableCommands(s.cfg, s.clientSkillCommands),
 			history: store.history(), keys: make(map[string]acp2.MessageID),
 		}
@@ -196,6 +205,9 @@ func (s *V2Service) restoreListedSessions() {
 		}
 		if state.skillOverride != "" {
 			factory = factory.WithSkill(state.skillOverride)
+		}
+		if approvalMode != "" {
+			factory = factory.WithApprovalMode(approvalMode)
 		}
 		state.agent, err = factory.CreateAgent(name)
 		if err != nil {
@@ -215,9 +227,10 @@ func cfgModel(cfg *config.Config, agentName string) string {
 	return cfg.DefaultModelName()
 }
 
-func v2InitialConfig(cfg *config.Config, defaultAgent string, allowAgent bool, values []acp2.InitialSessionConfigOption) (string, string, bool, error) {
+func v2InitialConfig(cfg *config.Config, defaultAgent string, allowAgent bool, values []acp2.InitialSessionConfigOption) (string, string, bool, string, error) {
 	agentName, model := defaultAgent, cfgModel(cfg, defaultAgent)
 	modelIsOverride := false
+	approvalMode := ""
 	seen := make(map[string]bool, len(values))
 	for _, value := range values {
 		v, ok := value.As[acp2.InitialSessionConfigOptionID]()
@@ -225,7 +238,7 @@ func v2InitialConfig(cfg *config.Config, defaultAgent string, allowAgent bool, v
 			continue
 		}
 		if seen[string(v.ConfigID)] {
-			return "", "", false, acpsdk.InvalidParams("duplicate initial configuration option: " + string(v.ConfigID))
+			return "", "", false, "", acpsdk.InvalidParams("duplicate initial configuration option: " + string(v.ConfigID))
 		}
 		seen[string(v.ConfigID)] = true
 		switch string(v.ConfigID) {
@@ -246,13 +259,17 @@ func v2InitialConfig(cfg *config.Config, defaultAgent string, allowAgent bool, v
 			}
 			model = string(v.Value)
 			modelIsOverride = true
+		case configOptionApproval:
+			if mode := string(v.Value); validApprovalMode(mode) {
+				approvalMode = mode
+			}
 		}
 	}
-	return agentName, model, modelIsOverride, nil
+	return agentName, model, modelIsOverride, approvalMode, nil
 }
 
-func v2ConfigOptions(cfg *config.Config, includeAgent bool, agentName, model string) []acp2.SessionConfigOption {
-	options := make([]acp2.SessionConfigOption, 0, 2)
+func v2ConfigOptions(cfg *config.Config, includeAgent bool, agentName, model, approvalMode string) []acp2.SessionConfigOption {
+	options := make([]acp2.SessionConfigOption, 0, 3)
 	if includeAgent {
 		choices := make([]acp2.SessionConfigSelectOption, 0, len(cfg.Agents))
 		for _, name := range sortedKeys(cfg.Agents) {
@@ -276,6 +293,16 @@ func v2ConfigOptions(cfg *config.Config, includeAgent bool, agentName, model str
 			CurrentValue: acp2.SessionConfigValueID(model), Options: acp2.SelectOptions(choices...), Category: &category,
 		}))
 	}
+	approvalChoices := []acp2.SessionConfigSelectOption{
+		{Value: acp2.SessionConfigValueID(approval.ModeOff), Name: "关闭审批"},
+		{Value: acp2.SessionConfigValueID(approval.ModeDangerous), Name: "危险操作时审批"},
+		{Value: acp2.SessionConfigValueID(approval.ModeAll), Name: "所有工具调用均审批"},
+	}
+	options = append(options, acp2.NewSessionConfigOption(acp2.SessionConfigOptionSelect{
+		ConfigID: acp2.SessionConfigID(configOptionApproval), Name: "审批模式",
+		CurrentValue: acp2.SessionConfigValueID(approvalModeOrDefault(cfg, approvalMode)),
+		Options:      acp2.SelectOptions(approvalChoices...),
+	}))
 	return options
 }
 
@@ -426,7 +453,7 @@ func (s *V2Service) GetSessionOptions(_ context.Context, params *acp2.SessionOpt
 	if len(params.AdditionalDirectories) > 0 {
 		return nil, acpsdk.InvalidParams("additionalDirectories are not supported")
 	}
-	name, model := s.name, cfgModel(s.cfg, s.name)
+	name, model, approvalMode := s.name, cfgModel(s.cfg, s.name), ""
 	if params.SessionID != nil {
 		store := loadSessionStore(string(*params.SessionID))
 		if store == nil {
@@ -440,9 +467,10 @@ func (s *V2Service) GetSessionOptions(_ context.Context, params *acp2.SessionOpt
 			name = s.name
 		}
 		model = store.model()
+		approvalMode = store.approval()
 	}
 	return &acp2.SessionOptionsResponse{
-		ConfigOptions:     v2ConfigOptions(s.cfg, s.agentOptionEnabled, name, model),
+		ConfigOptions:     v2ConfigOptions(s.cfg, s.agentOptionEnabled, name, model, approvalMode),
 		AvailableCommands: v2AvailableCommands(s.cfg, s.clientSkillCommands),
 	}, nil
 }
@@ -526,6 +554,7 @@ func (s *V2Service) SetSessionConfigOption(ctx context.Context, params *acp2.Set
 		return nil, acpsdk.InvalidParams("cannot change session configuration while a turn is running")
 	}
 	agentName, model := state.agentName, state.modelOverride
+	approvalMode := state.approvalOverride
 	switch string(change.ConfigID) {
 	case configOptionAgent:
 		if !state.agentSelect {
@@ -543,6 +572,11 @@ func (s *V2Service) SetSessionConfigOption(ctx context.Context, params *acp2.Set
 			return nil, acpsdk.InvalidParams("unknown model: " + value)
 		}
 		model = value
+	case configOptionApproval:
+		if !validApprovalMode(value) {
+			return nil, acpsdk.InvalidParams("unknown approval mode: " + value)
+		}
+		approvalMode = value
 	default:
 		return nil, acpsdk.InvalidParams("unknown config option: " + string(change.ConfigID))
 	}
@@ -553,16 +587,22 @@ func (s *V2Service) SetSessionConfigOption(ctx context.Context, params *acp2.Set
 	if state.skillOverride != "" {
 		factory = factory.WithSkill(state.skillOverride)
 	}
+	if approvalMode != "" {
+		factory = factory.WithApprovalMode(approvalMode)
+	}
 	newAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
 		return nil, fmt.Errorf("rebuild agent: %w", err)
 	}
-	state.agent, state.agentName, state.modelOverride = newAgent, agentName, model
+	state.agent, state.agentName, state.modelOverride, state.approvalOverride = newAgent, agentName, model, approvalMode
 	if string(change.ConfigID) == configOptionModel {
 		state.modelIsOverride = true
 	}
 	state.store.setAgent(agentName, model)
 	state.store.setSkill(state.skillOverride)
+	if string(change.ConfigID) == configOptionApproval {
+		state.store.setApproval(approvalMode)
+	}
 	if err := s.SessionManager.Save(ctx, change.SessionID, state); err != nil {
 		return nil, err
 	}
@@ -579,6 +619,7 @@ func (s *V2Service) applyResumeConfigOptions(ctx context.Context, id acp2.Sessio
 		return acpsdk.InvalidParams("cannot set session configuration while a turn is running")
 	}
 	agentName, model, modelOverride := state.agentName, state.modelOverride, state.modelIsOverride
+	approvalMode := state.approvalOverride
 	seen := make(map[string]bool, len(values))
 	changed := false
 	for _, value := range values {
@@ -611,6 +652,11 @@ func (s *V2Service) applyResumeConfigOptions(ctx context.Context, id acp2.Sessio
 			model = string(option.Value)
 			modelOverride = true
 			changed = true
+		case configOptionApproval:
+			if mode := string(option.Value); validApprovalMode(mode) {
+				approvalMode = mode
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -623,13 +669,17 @@ func (s *V2Service) applyResumeConfigOptions(ctx context.Context, id acp2.Sessio
 	if state.skillOverride != "" {
 		factory = factory.WithSkill(state.skillOverride)
 	}
+	if approvalMode != "" {
+		factory = factory.WithApprovalMode(approvalMode)
+	}
 	newAgent, err := factory.CreateAgent(agentName)
 	if err != nil {
 		return fmt.Errorf("rebuild agent for resume: %w", err)
 	}
-	state.agent, state.agentName, state.modelOverride, state.modelIsOverride = newAgent, agentName, model, modelOverride
+	state.agent, state.agentName, state.modelOverride, state.modelIsOverride, state.approvalOverride = newAgent, agentName, model, modelOverride, approvalMode
 	state.store.setAgent(agentName, model)
 	state.store.setSkill(state.skillOverride)
+	state.store.setApproval(approvalMode)
 	return s.SessionManager.Save(ctx, id, state)
 }
 
@@ -892,6 +942,9 @@ func (s *V2Service) runV2Command(ctx context.Context, state *v2Session, prompt s
 		if state.skillOverride != "" {
 			factory = factory.WithSkill(state.skillOverride)
 		}
+		if state.approvalOverride != "" {
+			factory = factory.WithApprovalMode(state.approvalOverride)
+		}
 		updated, err := factory.CreateAgent(state.agentName)
 		if err != nil {
 			return "", true, err
@@ -915,6 +968,9 @@ func (s *V2Service) runV2Command(ctx context.Context, state *v2Session, prompt s
 		}
 		if skill != "" {
 			factory = factory.WithSkill(skill)
+		}
+		if state.approvalOverride != "" {
+			factory = factory.WithApprovalMode(state.approvalOverride)
 		}
 		updated, err := factory.CreateAgent(state.agentName)
 		if err != nil {
@@ -944,7 +1000,7 @@ func (s *V2Service) runV2Command(ctx context.Context, state *v2Session, prompt s
 		if skill == "" {
 			skill = optionOff
 		}
-		return fmt.Sprintf("当前状态：\n  agent: %s\n  model: %s\n  skill: %s\n  工作目录: %s", state.agentName, state.modelOverride, skill, state.cwd), true, nil
+		return fmt.Sprintf("当前状态：\n  agent: %s\n  model: %s\n  skill: %s\n  approval: %s\n  工作目录: %s", state.agentName, state.modelOverride, skill, approvalModeOrDefault(s.cfg, state.approvalOverride), state.cwd), true, nil
 	default:
 		return "未知命令：/" + name, true, nil
 	}
@@ -1050,7 +1106,8 @@ func (s *V2Service) ResumeSession(ctx context.Context, params *acp2.ResumeSessio
 			name = s.name
 		}
 		model := store.model()
-		state = &v2Session{cwd: params.Cwd, store: store, history: store.history(), keys: make(map[string]acp2.MessageID), agentName: name, modelOverride: model, modelIsOverride: model != cfgModel(s.cfg, name), skillOverride: store.sess.Skill, cfg: s.cfg, agentSelect: s.agentOptionEnabled, commands: v2AvailableCommands(s.cfg, s.clientSkillCommands)}
+		approvalMode := store.approval()
+		state = &v2Session{cwd: params.Cwd, store: store, history: store.history(), keys: make(map[string]acp2.MessageID), agentName: name, modelOverride: model, modelIsOverride: model != cfgModel(s.cfg, name), skillOverride: store.sess.Skill, approvalOverride: approvalMode, cfg: s.cfg, agentSelect: s.agentOptionEnabled, commands: v2AvailableCommands(s.cfg, s.clientSkillCommands)}
 		for _, event := range store.events() {
 			if event.Type == sessiondata.EventUser && event.IdempotencyKey != "" && event.MessageID != "" {
 				state.keys[event.IdempotencyKey] = acp2.MessageID(event.MessageID)
@@ -1062,6 +1119,9 @@ func (s *V2Service) ResumeSession(ctx context.Context, params *acp2.ResumeSessio
 		}
 		if state.skillOverride != "" {
 			factory = factory.WithSkill(state.skillOverride)
+		}
+		if approvalMode != "" {
+			factory = factory.WithApprovalMode(approvalMode)
 		}
 		einoAgent, createErr := factory.CreateAgent(name)
 		if createErr != nil {
